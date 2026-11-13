@@ -57,6 +57,8 @@ final class MailApi {
 
   /// kind: imap-password or jmap-secret. The secret goes over the pipe only, never argv.
   Future<void> credentialsPut(String kind, String accountId, String secret) => _map('credentials.put', {'kind': kind, 'accountId': accountId, 'secret': secret});
+  /// {found, secret}: the stored secret (to put it back when a setup fails after replacing it).
+  Future<Map<String, dynamic>> credentialsGet(String kind, String accountId) => _map('credentials.get', {'kind': kind, 'accountId': accountId});
   Future<void> credentialsDelete(String kind, String accountId) => _map('credentials.delete', {'kind': kind, 'accountId': accountId});
 
   // --- providers --------------------------------------------------------------------------

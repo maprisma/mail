@@ -212,6 +212,9 @@ final class FakeMailBackend implements RpcCaller {
       case 'credentials.put':
         secrets['${params['kind']}/${params['accountId']}'] = params['secret'] as String;
         return {'stored': true};
+      case 'credentials.get':
+        final secret = secrets['${params['kind']}/${params['accountId']}'];
+        return secret == null ? {'found': false} : {'found': true, 'secret': secret};
       case 'credentials.delete':
         secrets.remove('${params['kind']}/${params['accountId']}');
         return {'deleted': true};

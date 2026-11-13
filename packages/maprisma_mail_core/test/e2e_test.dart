@@ -139,4 +139,41 @@ void main() {
     final page = await api.mailList('imap:$user');
     expect(page['messages'], isNotEmpty);
   }, skip: skip);
+
+  test('a lost outbox.enqueue reply: Send again delivers exactly one mail', () async {
+    final id = 'imap:$user';
+    var lose = 1;
+    // The real backend queues it; only its answer goes missing (as on a timeout).
+    final lossy = MailApi(FunctionCaller((m, p) async {
+      final result = await backend.call(m, p);
+      if (m == 'outbox.enqueue' && lose-- > 0) throw RpcError(RpcError.timeout, 'rpc_timeout', m);
+      return result;
+    }));
+    final c = MailController(api: lossy, notifications: backend.notifications, undoSeconds: 1, checkSeconds: 30);
+    await c.start();
+    final before = sandbox.outgoing().length;
+    final draft = Draft(accountId: id, to: user, subject: 'Exactly once', body: 'One copy only');
+    await expectLater(c.send(draft), throwsA(isA<SendProblem>().having((p) => p.code, 'code', 'send_uncertain')));
+    await c.send(draft);
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
+    while (sandbox.outgoing().length == before && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    await Future<void>.delayed(const Duration(seconds: 2));
+    final mails = sandbox.outgoing().skip(before).where((m) => m.contains('Subject: Exactly once')).toList();
+    expect(mails, hasLength(1));
+    c.dispose();
+  }, skip: skip);
+
+  test('removing the last account clears the registry under the backend lock; adding works again', () async {
+    final setup = AccountSetup(api, clearRegistry: (stillCurrent) => clearRegistryFile(paths.backendConfig, stillCurrent));
+    final registry = File('${paths.backendConfig}/accounts.json');
+    expect(registry.existsSync(), isTrue);
+    await setup.remove('imap:$user', deleteSecret: false);
+    expect(registry.existsSync(), isFalse);
+    expect((await api.accountsList())['accounts'], isEmpty);
+    // The backend still takes the lock file Dart held.
+    expect(await setup.add(form(password)), 'imap:$user');
+    expect(registry.existsSync(), isTrue);
+  }, skip: skip);
 }

@@ -12,6 +12,7 @@ export 'src/i18n.dart';
 export 'src/models.dart';
 export 'src/notifier.dart';
 export 'src/paths.dart';
+export 'src/registry_lock.dart';
 export 'src/rpc/client.dart';
 export 'src/rpc/wire.dart';
 export 'src/screenshot.dart';

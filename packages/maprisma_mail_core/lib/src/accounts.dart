@@ -6,6 +6,7 @@ library;
 
 import 'api.dart';
 import 'models.dart';
+import 'registry_lock.dart';
 import 'rpc/client.dart';
 
 enum AccountKind { imap, jmap }
@@ -174,8 +175,11 @@ final class AccountSetup {
   AccountSetup(this.api, {this.clearRegistry});
   final MailApi api;
 
-  /// Deletes the (backend's) registry file of this app, for removing the last account.
-  final void Function()? clearRegistry;
+  /// Deletes the backend's registry file of this app, for removing the last account: under
+  /// omamail's registry lock and only when `stillCurrent()` (asked under the lock) is true, as
+  /// [clearRegistryFile] does. Returns false when the registry changed meanwhile; throws
+  /// [RegistryBusy] when another writer holds the lock.
+  final Future<bool> Function(Future<bool> Function() stillCurrent)? clearRegistry;
 
   /// Checks the sign-in, stores the secret and saves the account; returns its id.
   /// Throws [SetupProblem] (form or server answer) — codes: see [formProblem], plus
@@ -219,19 +223,37 @@ final class AccountSetup {
     if (form.label.trim().isNotEmpty) entry['label'] = form.label.trim();
     if (form.senderName.trim().isNotEmpty) entry['senderName'] = form.senderName.trim();
     final id = form.id;
+    // What the keyring held for this address before (an account added again, or omamail's
+    // shared entry): put back if saving the settings fails, so a working account is never left
+    // with the new password and its old servers.
+    final Map<String, dynamic> before;
     try {
-      await api.credentialsPut(kind, id, secret);
+      before = await api.credentialsGet(kind, id);
+      if (!(before['found'] == true && asText(before['secret']) == secret)) await api.credentialsPut(kind, id, secret);
     } on RpcError catch (e) {
       throw SetupProblem(e.message == 'invalid_params' ? 'secret_control' : 'keyring_unavailable');
     }
-    await _edit((accounts) {
-      final i = accounts.indexWhere((a) => _idOf(a) == id);
-      if (i >= 0) {
-        accounts[i] = {...accounts[i], ...entry};
-      } else {
-        accounts.add(entry);
+    try {
+      await _edit((accounts) {
+        final i = accounts.indexWhere((a) => _idOf(a) == id);
+        if (i >= 0) {
+          accounts[i] = {...accounts[i], ...entry};
+        } else {
+          accounts.add(entry);
+        }
+      }, activeId: id);
+    } on Object {
+      try {
+        if (before['found'] == true) {
+          if (asText(before['secret']) != secret) await api.credentialsPut(kind, id, asText(before['secret']));
+        } else {
+          await api.credentialsDelete(kind, id);
+        }
+      } on RpcError {
+        // the keyring went away meanwhile: nothing more can be done
       }
-    }, activeId: id);
+      rethrow;
+    }
     return id;
   }
 
@@ -300,14 +322,23 @@ final class AccountSetup {
       try {
         if (accounts.isEmpty) {
           // omamail refuses to save a registry without accounts ("accounts_setup_replacement"):
-          // the last one goes by removing Maprisma Mail's own accounts.json.
+          // the last one goes by removing Maprisma Mail's own accounts.json — under the
+          // backend's registry lock and only while the revision is still the one read, so an
+          // account another writer added meanwhile is never deleted with it.
           final clear = clearRegistry;
           if (clear == null) throw SetupProblem('save_failed');
-          clear();
+          final revision = asText(read['revision']);
+          final cleared = await clear(() async => asText((await api.accountsRead())['revision']) == revision);
+          if (!cleared) {
+            if (attempt == 0) continue;
+            throw SetupProblem('accounts_busy');
+          }
         } else {
           await api.accountsSave(next, asText(read['revision']), releasedIds: released);
         }
         return;
+      } on RegistryBusy {
+        throw SetupProblem('accounts_busy');
       } on RpcError catch (e) {
         if (e.message == 'accounts_conflict' && attempt == 0) continue;
         throw SetupProblem(e.message == 'accounts_busy' ? 'accounts_busy' : 'save_failed');

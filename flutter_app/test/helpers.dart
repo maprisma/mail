@@ -47,7 +47,11 @@ Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Ma
   final mail = MailController(api: api, notifications: fake.notifications, undoSeconds: store.read()['undo_seconds'] as int);
   final services = MailServices(
     mail: mail,
-    setup: AccountSetup(api, clearRegistry: () => fake.registry = {'version': 1, 'accounts': [], 'activeId': ''}),
+    setup: AccountSetup(api, clearRegistry: (stillCurrent) async {
+      if (!await stillCurrent()) return false;
+      fake.registry = {'version': 1, 'accounts': [], 'activeId': ''};
+      return true;
+    }),
     settings: store,
     readLook: () async => look,
   );

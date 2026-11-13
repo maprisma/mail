@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 import 'package:maprisma_mail_core/testing.dart';
 import 'package:test/test.dart';
@@ -78,7 +80,11 @@ void main() {
 
     test('removing keeps the keyring entry unless asked; the last account clears the registry', () async {
       final fake = FakeMailBackend();
-      final setup = AccountSetup(MailApi(fake), clearRegistry: () => fake.registry = {'version': 1, 'accounts': [], 'activeId': ''});
+      final setup = AccountSetup(MailApi(fake), clearRegistry: (stillCurrent) async {
+        if (!await stillCurrent()) return false;
+        fake.registry = {'version': 1, 'accounts': [], 'activeId': ''};
+        return true;
+      });
       await setup.add(imapForm());
       await setup.add(imapForm(email: 'two@gmail.com'));
       await setup.remove('imap:two@gmail.com', deleteSecret: false);
@@ -87,6 +93,83 @@ void main() {
       await setup.remove('imap:me@gmail.com', deleteSecret: true);
       expect(fake.secrets.keys, isNot(contains('imap-password/imap:me@gmail.com')));
       expect(fake.registry['accounts'], isEmpty);
+    });
+  });
+
+  group('removing the last account and failed setups never lose another account', () {
+    test('an account added by another writer meanwhile is kept (revision checked under the lock)', () async {
+      final fake = FakeMailBackend();
+      var other = true;
+      final setup = AccountSetup(MailApi(fake), clearRegistry: (stillCurrent) async {
+        if (other) {
+          // Another app adds B between the removal's read and its clear.
+          other = false;
+          final read = await MailApi(fake).accountsRead();
+          final registry = Map<String, Object?>.from(read['registry'] as Map);
+          await MailApi(fake).accountsSave({...registry, 'accounts': [...registry['accounts'] as List, {'provider': 'imap', 'email': 'b@example.org', 'imap': {}}]}, read['revision'] as String);
+        }
+        if (!await stillCurrent()) return false;
+        fake.registry = {'version': 1, 'accounts': [], 'activeId': ''};
+        return true;
+      });
+      await setup.add(imapForm());
+      await setup.remove('imap:me@gmail.com', deleteSecret: false);
+      expect([for (final a in fake.registry['accounts'] as List) (a as Map)['email']], ['b@example.org'], reason: 'B survives; A is removed by a checked save');
+    });
+
+    test('a held registry lock refuses the clear (accounts_busy)', () async {
+      final fake = FakeMailBackend();
+      final setup = AccountSetup(MailApi(fake), clearRegistry: (_) async => throw RegistryBusy());
+      await setup.add(imapForm());
+      await expectLater(setup.remove('imap:me@gmail.com', deleteSecret: false), throwsA(isA<SetupProblem>().having((p) => p.code, 'code', 'accounts_busy')));
+      expect(fake.registry['accounts'], hasLength(1));
+    });
+
+    test('the file lock: busy while held, the file deleted only while the revision holds', () async {
+      final dir = Directory.systemTemp.createTempSync('mail-registry-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final file = File('${dir.path}/accounts.json')..writeAsStringSync('{}');
+      await withRegistryLock(dir.path, () async {
+        await expectLater(clearRegistryFile(dir.path, () async => true), throwsA(isA<RegistryBusy>()));
+      });
+      expect(file.existsSync(), isTrue);
+      expect(await clearRegistryFile(dir.path, () async => false), isFalse);
+      expect(file.existsSync(), isTrue, reason: 'changed meanwhile: kept');
+      expect(await clearRegistryFile(dir.path, () async => true), isTrue);
+      expect(file.existsSync(), isFalse);
+      expect(File('${dir.path}/.accounts.lock').statSync().mode & 0x1ff, 0x180, reason: '0600, as omamail wants it');
+    });
+
+    test('the lock is the one omamail takes (flock): held by flock(1), it is busy', () async {
+      final flock = Process.runSync('sh', ['-c', 'command -v flock']);
+      if (flock.exitCode != 0) return markTestSkipped('no flock(1)');
+      final dir = Directory.systemTemp.createTempSync('mail-registry-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      File('${dir.path}/.accounts.lock').writeAsStringSync('');
+      Process.runSync('chmod', ['600', '${dir.path}/.accounts.lock']);
+      final holder = await Process.start('flock', ['-x', '${dir.path}/.accounts.lock', 'sh', '-c', 'echo held; read _']);
+      await holder.stdout.first;
+      await expectLater(withRegistryLock(dir.path, () async => 1), throwsA(isA<RegistryBusy>()));
+      await holder.stdin.close();
+      await holder.exitCode;
+      expect(await withRegistryLock(dir.path, () async => 2), 2);
+    });
+
+    test('adding an account again: a failed save puts its old password back', () async {
+      final fake = FakeMailBackend();
+      final setup = AccountSetup(MailApi(fake));
+      await setup.add(imapForm());
+      fake.acceptedSecret = 'new-password';
+      fake.failing['accounts.save'] = 'accounts_write_failed';
+      await expectLater(setup.add(imapForm(secret: 'new-password')), throwsA(isA<SetupProblem>().having((p) => p.code, 'code', 'save_failed')));
+      expect(fake.secrets['imap-password/imap:me@gmail.com'], 'app-password', reason: 'the working pair stays');
+    });
+
+    test('a new account whose save fails leaves no password behind', () async {
+      final fake = FakeMailBackend();
+      fake.failing['accounts.save'] = 'accounts_write_failed';
+      await expectLater(AccountSetup(MailApi(fake)).add(imapForm()), throwsA(isA<SetupProblem>()));
+      expect(fake.secrets, isEmpty);
     });
   });
 

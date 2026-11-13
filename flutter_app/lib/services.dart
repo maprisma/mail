@@ -59,10 +59,7 @@ final class MailServices {
     }
     return MailServices(
       mail: mail,
-      setup: AccountSetup(api, clearRegistry: () {
-        final f = File('${where.backendConfig}/accounts.json');
-        if (f.existsSync()) f.deleteSync();
-      }),
+      setup: AccountSetup(api, clearRegistry: (stillCurrent) => clearRegistryFile(where.backendConfig, stillCurrent)),
       settings: store,
       readLook: () => desktopLook(LookContext()),
       backend: backend,
