@@ -139,7 +139,7 @@ final class FakeMailBackend implements RpcCaller {
       'type': 'root',
       'children': [
         ...paragraphs,
-        for (final src in m.images)
+        for (final _ in m.images)
           images ? _node('img', [], {'src': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'alt': 'Picture'}) : _node('p', [_text('Picture')]),
         _node('p', [_node('a', [_text('Open the report')], {'href': 'https://example.org/report'})]),
       ],

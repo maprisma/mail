@@ -1,3 +1,4 @@
+import 'package:flutter/widgets.dart';
 import 'package:flutter/services.dart';
 import 'dart:io';
 
@@ -51,7 +52,7 @@ Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Ma
     readLook: () async => look,
   );
   final w = TestWindow(fake, services, dir);
-  await tester.pumpWidget(MailApp(services: services, look: look, relook: null, screenshots: '${dir.path}/shots'));
+  await tester.pumpWidget(MailApp(key: UniqueKey(), services: services, look: look, relook: null, screenshots: '${dir.path}/shots'));
   if (start) {
     await tester.runAsync(() => mail.start());
     await tester.pumpAndSettle();

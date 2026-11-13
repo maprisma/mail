@@ -204,6 +204,7 @@
   "compose": "scrivi",
   "keys": "tasti",
   "list": "elenco",
+  "mailbox:Archive": "Archivio",
   "move": "sposta",
   "next": "avanti",
   "omamail is installed too and uses the same keyring entry for this address: leave it to keep omamail signed in.": "Anche omamail è installato e usa la stessa voce del portachiavi per questo indirizzo: lasciala per mantenere omamail connesso.",

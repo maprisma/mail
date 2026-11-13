@@ -204,6 +204,7 @@
   "compose": "redactar",
   "keys": "teclas",
   "list": "lista",
+  "mailbox:Archive": "Archivo",
   "move": "mover",
   "next": "siguiente",
   "omamail is installed too and uses the same keyring entry for this address: leave it to keep omamail signed in.": "omamail también está instalado y usa la misma entrada del llavero para esta dirección: déjala para que omamail siga con la sesión iniciada.",

@@ -32,3 +32,6 @@ String trf(String english, List<Object?> values) => tr(english).replaceAllMapped
     return index < values.length ? '${values[index]}' : match[0]!;
   },
 );
+
+/// One language's catalog (tests check that every text is in it).
+Map<String, String> catalogFor(String code) => catalogs[code] ?? const {};

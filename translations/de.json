@@ -204,6 +204,7 @@
   "compose": "verfassen",
   "keys": "Tasten",
   "list": "Liste",
+  "mailbox:Archive": "Archiv",
   "move": "verschieben",
   "next": "weiter",
   "omamail is installed too and uses the same keyring entry for this address: leave it to keep omamail signed in.": "omamail ist ebenfalls installiert und nutzt für diese Adresse denselben Schlüsselbund-Eintrag: Eintrag belassen, damit omamail angemeldet bleibt.",

@@ -204,6 +204,7 @@
   "compose": "opstellen",
   "keys": "toetsen",
   "list": "lijst",
+  "mailbox:Archive": "Archief",
   "move": "verplaatsen",
   "next": "volgende",
   "omamail is installed too and uses the same keyring entry for this address: leave it to keep omamail signed in.": "omamail is ook geïnstalleerd en gebruikt dezelfde sleutelhanger-invoer voor dit adres: laat die staan om omamail ingelogd te houden.",
