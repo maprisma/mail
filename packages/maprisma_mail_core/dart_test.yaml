@@ -1,0 +1,5 @@
+tags:
+  backend:
+    timeout: 2x
+  e2e:
+    timeout: 4x

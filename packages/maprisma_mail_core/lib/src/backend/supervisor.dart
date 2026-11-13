@@ -39,6 +39,10 @@ typedef ProcessStarter = Future<Process> Function(String executable, List<String
 Future<Process> _startProcess(String executable, List<String> arguments, Map<String, String> environment) =>
     Process.start(executable, arguments, environment: environment, includeParentEnvironment: true);
 
+/// Starts with exactly [environment] (nothing inherited): the contract and end-to-end tests.
+Future<Process> isolatedStarter(String executable, List<String> arguments, Map<String, String> environment) =>
+    Process.start(executable, arguments, environment: environment, includeParentEnvironment: false);
+
 /// The handshake's verdict on a `system.info` result: null when fine, else the reason.
 String? handshakeProblem(Object? info) {
   if (info is! Map) return 'backend_handshake_invalid';
