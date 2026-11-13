@@ -1,7 +1,6 @@
 import 'package:flutter/services.dart';
 import 'dart:io';
 
-import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_mail/app.dart';
 import 'package:maprisma_mail/services.dart';

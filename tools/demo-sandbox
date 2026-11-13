@@ -1,0 +1,55 @@
+#!/bin/bash
+# Run a command (default: the built app) against a throw-away mail setup: a private session bus
+# with its own gnome-keyring, the local fake IMAP/SMTP server (tests/fake_mail_server.py) with a
+# few messages, and a temporary home whose Maprisma Mail already has that account. Nothing of
+# the real home, keyring or mail is used; the window still opens on the current Wayland display.
+#
+#   tools/demo-sandbox [command…]     e.g. tools/demo-sandbox flutter_app/build/linux/x64/release/bundle/maprisma-mail
+#
+# The sandbox (and its processes) go away when the command ends.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+[[ $# -gt 0 ]] || set -- "$root/flutter_app/build/linux/x64/release/bundle/maprisma-mail"
+real_runtime=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
+real_state=${XDG_STATE_HOME:-$HOME/.local/state}
+tmp=$(mktemp -d "${TMPDIR:-/tmp}/maprisma-mail-demo.XXXXXX")
+home=$tmp/home run=$tmp/run
+mkdir -p "$home/.local/share" "$home/.local/state" "$run" "$tmp/server"
+chmod 700 "$run"
+# Hyprland's socket (window rounding) and Maprisma Shell's colours, read-only, as on the desktop.
+[[ -d $real_runtime/hypr ]] && ln -s "$real_runtime/hypr" "$run/hypr"
+if [[ -f $real_state/maprisma-shell/scheme.json ]]; then
+  mkdir -p "$home/.local/state/maprisma-shell"
+  cp "$real_state/maprisma-shell/scheme.json" "$home/.local/state/maprisma-shell/"
+fi
+wayland=${WAYLAND_DISPLAY:-wayland-0}
+[[ $wayland == /* ]] || wayland=$real_runtime/$wayland
+export HOME=$home XDG_RUNTIME_DIR=$run XDG_CONFIG_HOME=$home/.config XDG_CACHE_HOME=$home/.cache \
+  XDG_STATE_HOME=$home/.local/state XDG_DATA_HOME=$home/.local/share WAYLAND_DISPLAY=$wayland
+unset DBUS_SESSION_BUS_ADDRESS
+read -r bus bus_pid < <(dbus-daemon --session --fork --print-address=1 --print-pid=1 | paste -sd' ')
+export DBUS_SESSION_BUS_ADDRESS=$bus
+cleanup() {
+  [[ -n ${app_pid:-} ]] && kill "$app_pid" 2>/dev/null
+  [[ -n ${server_pid:-} ]] && kill "$server_pid" 2>/dev/null
+  kill "$bus_pid" 2>/dev/null
+  sleep 0.3
+  rm -rf -- "$tmp"
+}
+trap cleanup EXIT
+trap 'exit 143' TERM INT
+printf 'demo-keyring' | gnome-keyring-daemon --unlock --components=secrets --daemonize >/dev/null
+python3 -I "$root/tests/fake_mail_server.py" --dir "$tmp/server" --seed > "$tmp/ports" &
+server_pid=$!
+for _ in $(seq 50); do [[ -s $tmp/ports ]] && break; sleep 0.1; done
+read -r imap smtp < <(python3 -c 'import json,sys; p=json.load(open(sys.argv[1])); print(p["imap"], p["smtp"])' "$tmp/ports")
+mkdir -p "$home/.config/maprisma-mail/omamail"
+chmod 700 "$home/.config/maprisma-mail" "$home/.config/maprisma-mail/omamail"
+cat > "$home/.config/maprisma-mail/omamail/accounts.json" <<JSON
+{"version":1,"activeId":"imap:tester@example.test","accounts":[{"provider":"imap","email":"tester@example.test","label":"Demo","senderName":"Test Person","imap":{"imapHost":"127.0.0.1","imapPort":$imap,"smtpHost":"127.0.0.1","smtpPort":$smtp,"username":"tester@example.test","insecure":true}}]}
+JSON
+chmod 600 "$home/.config/maprisma-mail/omamail/accounts.json"
+printf 'app-password-1234' | secret-tool store --label=Omamail service omamail kind imap-password account imap:tester@example.test
+"$@" &
+app_pid=$!
+wait "$app_pid"

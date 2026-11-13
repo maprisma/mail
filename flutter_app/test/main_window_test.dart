@@ -3,7 +3,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_mail/home.dart';
 import 'package:maprisma_mail/theme.dart';
-import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 
 import 'helpers.dart';
 

@@ -1,0 +1,75 @@
+// Offscreen pictures of the window for the look check (MAPRISMA_SHOTS=<folder>), on the
+// in-memory backend with a fake account; without MAPRISMA_SHOTS they only check the states draw.
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_mail_core/maprisma_mail_core.dart';
+import 'package:maprisma_mail_core/testing.dart';
+
+import 'helpers.dart';
+import 'page_shots.dart';
+
+void main() {
+  setUpAll(loadShotFonts);
+
+  for (final (name, look) in [('dark', darkLook), ('light', lightLook)]) {
+    testWidgets('shots: inbox, reader with conversation, pictures, composer ($name)', (tester) async {
+      final w = await openWindow(tester, look: look);
+      await saveShot(tester, '$name-1-inbox');
+      await tester.tap(find.text('Re: Lunch on Friday?'));
+      await settle(tester);
+      await saveShot(tester, '$name-2-reader-conversation');
+      await tester.tap(find.text('Quarterly report'));
+      await settle(tester);
+      await saveShot(tester, '$name-3-reader-pictures-blocked');
+      await key(tester, LogicalKeyboardKey.keyR, character: 'r');
+      await saveShot(tester, '$name-4-composer-reply');
+      expect(w.mail.reader, isNotNull);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('shots: medium, compact, settings, setup, keys, German', (tester) async {
+    await openWindow(tester, size: const Size(960, 700));
+    await tester.tap(find.text('Quarterly report'));
+    await settle(tester);
+    await saveShot(tester, 'dark-5-medium-rail');
+    await tester.binding.setSurfaceSize(null);
+  });
+
+  testWidgets('shots: compact list and reader', (tester) async {
+    await openWindow(tester, size: const Size(560, 820));
+    await saveShot(tester, 'dark-6-compact-list');
+    await tester.tap(find.text('Quarterly report'));
+    await settle(tester);
+    await saveShot(tester, 'dark-7-compact-reader');
+  });
+
+  testWidgets('shots: settings, keys, setup (first run), German', (tester) async {
+    final w = await openWindow(tester);
+    await key(tester, LogicalKeyboardKey.comma, ctrl: true);
+    await saveShot(tester, 'dark-8-settings');
+    await key(tester, LogicalKeyboardKey.escape);
+    await key(tester, LogicalKeyboardKey.slash, shift: true, character: '?');
+    await saveShot(tester, 'dark-9-keys');
+    await key(tester, LogicalKeyboardKey.escape);
+    w.services.settings.set('language', 'de');
+    configureLanguage('de');
+    await tester.tap(find.byKey(const ValueKey('mailbox-sent')));
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('mailbox-inbox')));
+    await settle(tester);
+    await saveShot(tester, 'dark-10-german');
+    configureLanguage('en');
+  });
+
+  testWidgets('shots: first run setup', (tester) async {
+    await openWindow(tester, backend: FakeMailBackend());
+    await tester.enterText(find.byKey(const ValueKey('setup-email')), 'robin@gmail.com');
+    await settle(tester);
+    await saveShot(tester, 'dark-11-setup-gmail');
+    await tester.tap(find.byKey(const ValueKey('preset-imap')));
+    await settle(tester);
+    await saveShot(tester, 'light-12-setup-imap');
+  });
+}

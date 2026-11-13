@@ -1,0 +1,72 @@
+#!/bin/bash
+# Build and install Maprisma Mail for this user (no sudo):
+#
+#   tools/install-local [--no-build]
+#
+# ~/.local/lib/maprisma-mail          the Flutter bundle, with bin/omamail (the backend, built from
+#                                     omamail's source unchanged by tools/build-backend)
+# ~/.local/bin/maprisma-mail          link
+# ~/.local/share/applications         com.maprisma.Mail.desktop; the icon under icons/hicolor
+#
+# A running copy is stopped first (found by its real program path); mail still waiting in its
+# outbox is then not sent (the backend cancels it), so close the window after sending first.
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+lib="$HOME/.local/lib/maprisma-mail"
+bin="$HOME/.local/bin"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+build=1
+case "${1:-}" in
+  --no-build) build=0 ;;
+  "") ;;
+  *) echo "usage: tools/install-local [--no-build]" >&2; exit 2 ;;
+esac
+export PATH="${FLUTTER:-/mnt/Data/flutter/bin}:$PATH"
+bundle="$root/flutter_app/build/linux/x64/release/bundle"
+
+exec_of() {
+  local x=$1
+  x=${x//\\/\\\\}; x=${x//\"/\\\"}; x=${x//\`/\\\`}; x=${x//\$/\\\$}
+  x=${x//\\/\\\\}; x=${x//\%/%%}
+  printf '"%s"' "$x"
+}
+
+if (( build )); then
+  "$root/tools/gen-translations"
+  (cd "$root/flutter_app" && flutter build linux --release >/dev/null)
+  "$root/tools/build-backend" "$bundle"
+  install -m644 "$root/LICENSE" "$bundle/share/maprisma-mail/LICENSE"
+  install -m644 "$root/THIRD_PARTY_NOTICES.md" "$bundle/share/maprisma-mail/THIRD_PARTY_NOTICES.md"
+fi
+for f in maprisma-mail lib/libapp.so data/flutter_assets/version.json bin/omamail share/maprisma-mail/omamail-LICENSE; do
+  [[ -e $bundle/$f ]] || { echo "missing in the build: $f (run without --no-build)" >&2; exit 1; }
+done
+
+source "$root/tools/procs.sh"
+mkdir -p "$(dirname "$lib")"
+new=$(mktemp -d "$lib.new.XXXXXX")
+trap 'rm -rf -- "$new"' EXIT
+cp -a "$bundle/." "$new/"
+chmod 755 "$new"
+stop_running 1
+old=""
+if [[ -e $lib ]]; then
+  old=$(mktemp -d "$lib.old.XXXXXX"); rmdir "$old"
+  mv -- "$lib" "$old" || { echo "could not move $lib aside: nothing changed" >&2; exit 1; }
+fi
+if ! mv -- "$new" "$lib"; then
+  [[ -n $old ]] && mv -- "$old" "$lib"
+  echo "could not put the new build in place: the old one is back" >&2
+  exit 1
+fi
+trap - EXIT
+[[ -n $old ]] && rm -rf -- "$old"
+icons="$data/icons/hicolor/scalable/apps"
+mkdir -p "$bin" "$data/applications" "$icons"
+ln -sfn "$lib/maprisma-mail" "$bin/maprisma-mail"
+{ grep -v '^Exec=' "$root/packaging/com.maprisma.Mail.desktop"; printf 'Exec=%s\n' "$(exec_of "$bin/maprisma-mail")"; } > "$data/applications/com.maprisma.Mail.desktop.tmp.$$"
+mv -f "$data/applications/com.maprisma.Mail.desktop.tmp.$$" "$data/applications/com.maprisma.Mail.desktop"
+install -m644 "$root/packaging/com.maprisma.Mail.svg" "$icons/com.maprisma.Mail.svg"
+command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -f -t "$data/icons/hicolor" >/dev/null 2>&1 || true
+command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" >/dev/null 2>&1 || true
+echo "Installed Maprisma Mail into $lib"
