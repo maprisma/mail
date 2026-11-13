@@ -18,7 +18,9 @@ flutter_app (window, Flutter/GTK runner com.maprisma.Mail)
   `~/.config/maprisma-mail`, `~/.cache/maprisma-mail`, `~/.local/state/maprisma-mail` (omamail
   appends `omamail/`, src/platform/dirs.rs). `XDG_RUNTIME_DIR` stays (D-Bus, attachments temp).
 - stdout: protocol only (bounded lines). stderr: kept as a 64 KiB ring for diagnostics, never
-  shown or parsed.
+  shown or parsed; an unfinished line is bounded too (its tail), newline or not.
+- A broken protocol stream (malformed or oversized frame) ends the client: the supervisor then
+  kills that process (SIGTERM, SIGKILL after 3 s) and the usual restart follows.
 - Handshake: `system.info` must say name `omamail`, protocol 1, apiVersion 7; a mismatch fails
   without restarts. A crash restarts after 0.5 s, 1, 2, 5, 10, 30 s (reset after a healthy
   minute; gives up after twelve quick failures). The controller re-registers its `mail.watch`es
@@ -49,10 +51,19 @@ flutter_app (window, Flutter/GTK runner com.maprisma.Mail)
 - Conversations: provider threads (JMAP) or, for IMAP, a local thread by subject (with a
   Re:/Fwd: member) and In-Reply-To; `account.conversation` projects the rail and n/p
   navigation.
-- Actions: `mail.act` with `execute: true`, shown optimistically, reverted on failure. IMAP move:
-  `imap.modify` (add folder, remove INBOX).
+- Actions: `mail.act` with `execute: true`, shown optimistically, reverted on failure — only
+  while the same account, mailbox and search are shown (a late failure never merges rows into
+  another list; that list reloads when shown again). IMAP move: `imap.modify` (add folder,
+  remove INBOX).
 - Send: `message.compose` → `outbox.enqueue` (delay = Undo send) → Alt+Z `outbox.undo` restores
   the draft. Replies use `message.composeText` for the quote.
+- No double delivery: an enqueue without a clear answer (lost reply, timeout, restart) keeps its
+  send id and composed MIME for that draft (`Draft.localId`). The next Send asks
+  `outbox.snapshot` (with `sendId`, `includePayloads`) first: the same message found → done; not
+  found → the same id and bytes again (omamail's dedup; a changed text under the same id is
+  refused as `outbox_send_id_conflict`, never sent twice); an older text still queued → taken
+  back, then sent under a new id; an older text sending/sent/unknown → refused ("check Sent").
+  Limitation: switching the From account after an uncertain failure starts a new id.
 - Checks: `mail.watch` per account with the provider's unread query (IMAP also IDLE), plus
   `mail.check` on F5.
 
@@ -60,8 +71,13 @@ flutter_app (window, Flutter/GTK runner com.maprisma.Mail)
 
 - `accounts.save` with optimistic revisions holds server settings only. The secret is checked
   first (IMAP: `imap.request` NOOP with the typed credential; JMAP: `jmap.verify`), then stored
-  with `credentials.put` (Secret Service). Removing the last account deletes Maprisma Mail's own
-  accounts.json (omamail refuses saving an empty registry).
+  with `credentials.put` (Secret Service). The secret stored before (`credentials.get`) is put
+  back, or the new one deleted, when `accounts.save` then fails.
+- Removing the last account deletes Maprisma Mail's own accounts.json (omamail refuses saving an
+  empty registry and has no clear operation): under omamail's own registry lock (`flock` on
+  `.accounts.lock`, taken via dart:ffi, registry_lock.dart) and only while `accounts.read`
+  still reports the revision the removal was decided on — the guarantees of `accounts.save`.
+  A changed registry retries as a normal checked save; a held lock says "busy".
 
 ### Keyring
 
@@ -79,8 +95,13 @@ OAuth refresh tokens (step 2) would collide worse (rotating tokens); decide befo
 
 - Look: `desktopLook` (COSMIC theme files, Maprisma Shell's scheme.json, kdeglobals) re-read every
   5 s and on focus; `appTheme` and `Corners` from the family (theme.dart).
-- Esc order (EscFallback): dialog → text field → composer (asks if edited) → settings/setup →
-  reader → selection → search → hide the window.
+- Esc order (EscFallback): dialog → text field → settings/setup (back to an open composer) →
+  composer (asks if edited) → reader → selection → search → hide the window.
+- The message being written is a `DraftSession` held by the home page, not by the composer
+  widget: Settings and rebuilds keep it; Compose, mailto, r/a/f and Alt+Z ask before replacing
+  an edited one; while it is sent its fields are read-only and the send closes it when queued.
 - GTK runner: single instance, `--toggle`, `hide`, `size`/`geometry` (remembered size), `title`
-  (unread count), `busy` (close hides while the outbox has mail).
+  (unread count), `busy` (close hides while the outbox has mail), `guard` (a message is open: the
+  close button sends `close-request` to Dart, which finishes a running send, asks before
+  dropping an edited draft, then calls `close`).
 - Layout modes: wide ≥ 1100 px, medium ≥ 720 px (icon rail), compact (tabs; list or reader).
