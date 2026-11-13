@@ -23,7 +23,7 @@ IMAP/SMTP, JMAP, MIME, sanitising, outbox and caching work this app stands on. S
 - Unread counts from omamail's background checks (IMAP IDLE), in the sidebar and window title.
 - 8 languages, Settings › Language, Corners, F12 screenshots, remembered window size.
 
-Not yet: AI, Gmail OAuth, Outlook, HEY, invitations, unsubscribe, bar icon, Maprisma Manager
+Not yet: AI, Gmail OAuth, Outlook, HEY, invitations, unsubscribe, bar icon, Maprisma Settings
 entry, import from omamail. See [docs/plan.md](docs/plan.md).
 
 ## Build and run

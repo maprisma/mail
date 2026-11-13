@@ -7,7 +7,7 @@ import 'app_look.dart';
 import 'labels.dart';
 import 'theme.dart';
 
-/// The mailboxes and accounts, in Maprisma Manager's sidebar style (a rounded panel of entries,
+/// The mailboxes and accounts, in Maprisma Settings' sidebar style (a rounded panel of entries,
 /// the open one on a light pill with accent text). [rail]: the medium width's icon rail (the
 /// names come back as tooltips).
 class MailSidebar extends StatelessWidget {

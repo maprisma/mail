@@ -34,7 +34,7 @@ exec_of() {
 if (( build )); then
   "$root/tools/gen-translations"
   # A release build reuses an old cut-down icon font from build/flutter_assets when the code
-  # changed (Maprisma Manager, 2026-11-13: new icons drew blank): start that folder fresh.
+  # changed (Maprisma Settings, 2026-11-13: new icons drew blank): start that folder fresh.
   rm -rf "$root/flutter_app/build/flutter_assets"
   (cd "$root/flutter_app" && flutter build linux --release >/dev/null)
   "$root/tools/build-backend" "$bundle"

@@ -1,4 +1,4 @@
-/// The desktop's palette and window corners (Maprisma layout rule 1), read as Maprisma Manager
+/// The desktop's palette and window corners (Maprisma layout rule 1), read as Maprisma Settings
 /// reads them (maprisma_manager_core desktop_look.dart): COSMIC's theme files, Maprisma
 /// Shell's scheme.json on Hyprland (written by Maprisma Theme), KDE's kdeglobals; nothing on
 /// other desktops (the toolkit's default then).
