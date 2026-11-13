@@ -1,0 +1,57 @@
+#!/bin/bash
+# Build omamail's backend, unchanged, for Maprisma Mail:
+#
+#   tools/build-backend [--check] [<bundle dir>]
+#
+# Source:  $OMAMAIL_SRC (default /mnt/Data/Projects/omamail, MIT, Jason Lee/huacnlee), checked
+#          out at the pinned tag/version in backend-version. Nothing in it is written: the
+#          build output goes to build/backend-target here (CARGO_TARGET_DIR).
+# Output:  build/backend/omamail (and, with a bundle dir, <bundle>/bin/omamail plus the
+#          licence in <bundle>/share/maprisma-mail/omamail-LICENSE).
+# Check:   `system.info` must answer name omamail, version = backend-version, protocol 1,
+#          apiVersion 7 (what maprisma_mail_core speaks).
+set -euo pipefail
+root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+src=${OMAMAIL_SRC:-/mnt/Data/Projects/omamail}
+want=$(tr -d '[:space:]' < "$root/backend-version")
+check_only=0
+if [[ ${1:-} == --check ]]; then check_only=1; shift; fi
+bundle=${1:-}
+[[ -f $src/Cargo.toml ]] || { echo "no omamail source in $src (set OMAMAIL_SRC)" >&2; exit 1; }
+have=$(sed -n 's/^version = "\(.*\)"/\1/p' "$src/Cargo.toml" | head -1)
+[[ $have == "$want" ]] || { echo "omamail source is $have, Maprisma Mail pins $want" >&2; exit 1; }
+if [[ -d $src/.git ]] && [[ -n $(git -C "$src" status --porcelain --untracked-files=no) ]]; then
+  echo "warning: $src has local changes; Maprisma Mail ships omamail unchanged" >&2
+fi
+out="$root/build/backend"
+bin="$root/build/backend-target/release/omamail"
+if (( ! check_only )); then
+  (cd "$src" && CARGO_TARGET_DIR="$root/build/backend-target" \
+    cargo build --locked --release --no-default-features --features standalone --bin omamail)
+fi
+[[ -x $bin ]] || { echo "no backend built at $bin" >&2; exit 1; }
+mkdir -p "$out"
+install -m755 "$bin" "$out/omamail.tmp"
+mv -f "$out/omamail.tmp" "$out/omamail"
+install -m644 "$src/LICENSE" "$out/omamail-LICENSE"
+# The handshake, in an empty home: nothing of the user's is read.
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+info=$(printf '{"jsonrpc":"2.0","id":"1","method":"system.info","params":{}}\n' |
+  env -i PATH=/usr/bin:/bin HOME="$tmp" XDG_CONFIG_HOME="$tmp/c" XDG_CACHE_HOME="$tmp/k" XDG_STATE_HOME="$tmp/s" \
+  timeout 20 "$out/omamail" serve | head -1)
+python3 - "$want" "$info" <<'PY'
+import json, sys
+want, line = sys.argv[1], sys.argv[2]
+info = json.loads(line)["result"]
+problems = [k for k, v in (("name", "omamail"), ("version", want), ("protocol", 1), ("apiVersion", 7)) if info.get(k) != v]
+if problems:
+    sys.exit("backend handshake mismatch: " + ", ".join(f"{k}={info.get(k)!r}" for k in problems))
+print(f"omamail {info['version']}: protocol {info['protocol']}, apiVersion {info['apiVersion']}, {len(info['methods'])} methods")
+PY
+if [[ -n $bundle ]]; then
+  mkdir -p "$bundle/bin" "$bundle/share/maprisma-mail"
+  install -m755 "$out/omamail" "$bundle/bin/omamail"
+  install -m644 "$out/omamail-LICENSE" "$bundle/share/maprisma-mail/omamail-LICENSE"
+  echo "copied into $bundle/bin/omamail"
+fi

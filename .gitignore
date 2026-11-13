@@ -1,0 +1,8 @@
+build/
+.dart_tool/
+*.pyc
+__pycache__/
+flutter_app/build/
+flutter_app/linux/flutter/ephemeral/
+flutter_app/.flutter-plugins-dependencies
+shots/
