@@ -91,7 +91,7 @@ final class BackendSupervisor {
   Stream<RpcNotification> get notifications => _notifications.stream;
 
   /// The last lines the backend wrote to stderr (bounded; for diagnostics only).
-  List<String> get log => List.unmodifiable(_log);
+  List<String> get log => List.unmodifiable([..._log, if (_partial.isNotEmpty) _partial]);
 
   /// Completes when the backend is ready (again).
   Future<void> get ready => _readyGate.future;
@@ -127,8 +127,12 @@ final class BackendSupervisor {
     );
     _client = client;
     client.notifications.listen(_notifications.add);
+    // A broken stream (a malformed or oversized frame) ends the client while the process may
+    // live on: that backend is useless, so it goes and the restart follows from its exit.
+    unawaited(client.closed.then((_) => _clientClosed(process, client), onError: (_) => _clientClosed(process, client)));
     process.stdin.done.then((_) {}, onError: (_) {});
-    process.stderr.transform(const Utf8Decoder(allowMalformed: true)).transform(const LineSplitter()).listen(_logLine, onError: (_) {});
+    _partial = '';
+    process.stderr.transform(const Utf8Decoder(allowMalformed: true)).listen(_logChunk, onError: (_) {});
     unawaited(process.exitCode.then((code) => _exited(process, code)));
     try {
       final result = await client.call('system.info', const {}, handshakeTimeout);
@@ -149,6 +153,39 @@ final class BackendSupervisor {
     _readyAt = DateTime.now();
     _set(BackendState(BackendPhase.ready, version: '${info['version'] ?? ''}', restarts: _restarts));
     return _state;
+  }
+
+  /// The unfinished last stderr line, at most [logLimit] (its tail).
+  String _partial = '';
+
+  /// stderr in chunks: lines go to the ring; an unfinished line is bounded too, so a backend
+  /// writing without newlines cannot grow the app's memory.
+  void _logChunk(String chunk) {
+    final pieces = chunk.split('\n');
+    for (var i = 0; i < pieces.length - 1; i++) {
+      _logLine(_bounded(_partial + pieces[i]));
+      _partial = '';
+    }
+    _partial = _bounded(_partial + pieces.last);
+  }
+
+  String _bounded(String text) => text.length > logLimit ? text.substring(text.length - logLimit) : text;
+
+  void _clientClosed(Process process, RpcClient client) {
+    if (!identical(_client, client) || !identical(_process, process) || _stopping) return;
+    _client = null;
+    _set(BackendState(BackendPhase.restarting, reason: 'backend_stream_broken', restarts: _restarts));
+    _kill(process);
+    // One that ignores SIGTERM is killed for good; its exit then schedules the restart.
+    Timer(const Duration(seconds: 3), () {
+      if (identical(_process, process)) {
+        try {
+          process.kill(ProcessSignal.sigkill);
+        } on Object {
+          // gone
+        }
+      }
+    });
   }
 
   void _logLine(String line) {

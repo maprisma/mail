@@ -88,6 +88,29 @@ void main() {
     await s.stop();
   });
 
+  test('a broken protocol stream with a live process: that backend goes and a new one starts', () async {
+    final s = make();
+    await s.start();
+    final first = s.pid;
+    await expectLater(s.call('garble', const {}, const Duration(seconds: 5)), throwsA(isA<RpcError>()));
+    final again = await until(s, (st) => st.ready && s.pid != first);
+    expect(again.restarts, 1);
+    expect(starts(), hasLength(2));
+    expect(await s.call('echo', {'d': 4}), {'d': 4});
+    await s.stop();
+  });
+
+  test('stderr without newlines stays within the log limit', () async {
+    final s = BackendSupervisor(executable: fake, environment: {'FAKE_STARTS': '${tmp.path}/starts'}, logLimit: 4096);
+    await s.start();
+    expect(await s.call('noisy', {'bytes': 1 << 20}), {'ok': true});
+    await Future<void>.delayed(const Duration(milliseconds: 300));
+    // The unfinished line is held as its bounded tail while it comes in, never whole.
+    expect(s.log.last, 'x' * 4096);
+    expect(s.log.every((line) => line.length <= 4096), isTrue);
+    await s.stop();
+  });
+
   test('handshake verdicts', () {
     expect(handshakeProblem({'name': 'omamail', 'protocol': 1, 'apiVersion': 7}), isNull);
     expect(handshakeProblem({'name': 'omamail', 'protocol': 2, 'apiVersion': 7}), 'backend_protocol_mismatch');
