@@ -1,0 +1,198 @@
+import 'dart:async';
+
+import 'package:maprisma_mail_core/maprisma_mail_core.dart';
+import 'package:maprisma_mail_core/testing.dart';
+import 'package:test/test.dart';
+
+Future<(MailController, FakeMailBackend)> started() async {
+  final fake = demoBackend();
+  final c = MailController(api: MailApi(fake), notifications: fake.notifications);
+  await c.start();
+  return (c, fake);
+}
+
+Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 20));
+
+void main() {
+  test('start: providers, accounts with sender names, unread counts, the inbox', () async {
+    final (c, _) = await started();
+    expect(c.accounts.map((a) => a.id), ['imap:me@example.org', 'jmap:robin@fastmail.example']);
+    expect(c.account!.senderName, 'Robin Example');
+    expect(c.activeId, 'imap:me@example.org');
+    expect(c.messages.map((m) => m.subject).first, 'Re: Lunch on Friday?');
+    expect(c.unread['imap:me@example.org'], 2);
+    expect(c.unread['jmap:robin@fastmail.example'], 1);
+    expect(c.totalUnread, 3);
+    expect(c.mailboxes, containsAllInOrder(['inbox', 'unread', 'starred', 'sent']));
+  });
+
+  test('j/k move the cursor; opening reads, marks read and builds the local thread rail', () async {
+    final (c, fake) = await started();
+    await c.moveCursor(1);
+    expect(c.cursor, 1);
+    expect(c.reader, isNull, reason: 'the list context only moves');
+    await c.moveCursor(-1);
+    await c.open();
+    await settle();
+    final r = c.reader!;
+    expect(r.loading, isFalse);
+    expect(r.summary!.subject, 'Re: Lunch on Friday?');
+    expect(c.messages.first.unread, isFalse, reason: 'opening marks it read');
+    expect(fake.folders['imap:me@example.org']!['inbox']!.first.unread, isFalse);
+    expect(c.unread['imap:me@example.org'], 1);
+    expect(r.showsRail, isTrue);
+    expect(r.stops.map((s) => s['id']), ['6:INBOX', '5:INBOX'], reason: 'newest at the top');
+    await c.openMember(next: true);
+    expect(c.reader!.id, '5:INBOX');
+    expect(c.cursor, 0, reason: 'n/p move the reader, not the list cursor');
+    // j in the reader opens the next row
+    await c.moveCursor(1);
+    expect(c.reader!.id, '5:INBOX');
+    expect(c.cursor, 1);
+  });
+
+  test('reader modes and blocked images, then "load images"', () async {
+    final (c, fake) = await started();
+    await c.open('4:INBOX');
+    final r = c.reader!;
+    expect(r.blockedImages, 1);
+    expect(r.document(ReaderMode.reading), isNotNull);
+    expect(r.document(ReaderMode.plain), isNull);
+    expect(r.plainText, startsWith('The report is ready.'));
+    String img(DocNode n) => n.name == 'img' ? n.attr('src') : n.children.map(img).join();
+    expect(img(r.document(ReaderMode.original)!), isEmpty);
+    await c.loadImages();
+    expect(c.reader!.imagesLoaded, isTrue);
+    expect(img(c.reader!.document(ReaderMode.original)!), startsWith('data:image/png;base64,'));
+    expect(fake.calls, contains('public.image'));
+  });
+
+  test('archive removes the row at once and opens the next message', () async {
+    final (c, fake) = await started();
+    await c.open('6:INBOX');
+    final ok = await c.act(MailOperation.archive);
+    expect(ok, isTrue);
+    expect(c.messages.map((m) => m.id), isNot(contains('6:INBOX')));
+    await settle();
+    expect(c.reader!.id, '5:INBOX');
+    expect(fake.folders['imap:me@example.org']!['archive']!.single.id, '6:INBOX');
+    expect(c.notice!.code, 'done_archive');
+  });
+
+  test('a failed action puts the rows back and says so', () async {
+    final (c, fake) = await started();
+    fake.failing['mail.act'] = 'mail_action_failed';
+    final before = c.messages.map((m) => m.id).toList();
+    c.toggleCheck('3:INBOX');
+    c.toggleCheck('2:INBOX');
+    expect(await c.act(MailOperation.trash), isFalse);
+    expect(c.messages.map((m) => m.id), before);
+    expect(c.notice!.code, 'action_failed');
+    expect(c.notice!.error, isTrue);
+  });
+
+  test('s stars and unstars; Shift+U marks unread', () async {
+    final (c, _) = await started();
+    c.setCursor(2);
+    await c.toggleStar();
+    expect(c.messages[2].starred, isFalse, reason: 'it was starred');
+    await c.toggleStar();
+    expect(c.messages[2].starred, isTrue);
+    c.setCursor(3);
+    await c.act(MailOperation.unread);
+    expect(c.messages[3].unread, isTrue);
+  });
+
+  test('mailboxes and accounts by number; search', () async {
+    final (c, _) = await started();
+    await c.selectMailboxAt(3);
+    expect(c.mailbox, 'sent');
+    expect(c.messages.single.subject, 'Notes');
+    await c.selectAccountAt(1);
+    expect(c.activeId, 'jmap:robin@fastmail.example');
+    expect(c.mailbox, 'inbox');
+    expect(c.messages.single.subject, 'Book club');
+    await c.selectAccountAt(0);
+    await c.search('parcel');
+    expect(c.messages.single.id, '3:INBOX');
+  });
+
+  test('reply, reply all and forward drafts', () async {
+    final (c, _) = await started();
+    await c.open('5:INBOX');
+    final reply = (await c.replyDraft(DraftKind.reply))!;
+    expect(reply.to, 'Linus <linus@example.org>');
+    expect(reply.subject, 'Re: Lunch on Friday?');
+    expect(reply.body, contains('> Shall we have lunch on Friday?'));
+    expect(reply.inReplyTo, '<5:INBOX@example.org>');
+    final forward = (await c.replyDraft(DraftKind.forward))!;
+    expect(forward.to, isEmpty);
+    expect(forward.subject, 'Fwd: Lunch on Friday?');
+    expect(forward.body, contains('---------- Forwarded message ----------'));
+  });
+
+  test('send queues in the outbox; Alt+Z takes it back with the draft; else it is sent', () async {
+    final (c, fake) = await started();
+    final draft = Draft(accountId: c.activeId, to: 'Ada <ada@example.org>', subject: 'Hi', body: 'Hello Ada');
+    await c.send(draft);
+    expect(c.undoable, isNotNull);
+    expect(c.sending, isTrue);
+    expect(c.notice!.code, 'send_queued');
+    final back = await c.undoSend();
+    expect(back!.subject, 'Hi');
+    expect(c.undoable, isNull);
+    expect(c.notice!.code, 'send_undone');
+    await c.send(draft);
+    fake.deliverDue();
+    await settle();
+    expect(c.sending, isFalse);
+    expect(c.notice!.code, 'sent');
+    expect(fake.sentRaw, hasLength(1));
+    expect(await c.undoSend(), isNull);
+    expect(c.notice!.code, 'undo_too_late');
+  });
+
+  test('send refuses a draft without recipients or with a bad address', () async {
+    final (c, _) = await started();
+    await expectLater(c.send(Draft(accountId: c.activeId, subject: 'x')), throwsA(isA<SendProblem>().having((p) => p.code, 'code', 'no_recipients')));
+    await expectLater(c.send(Draft(accountId: c.activeId, to: 'ada@example.org, nobody')), throwsA(isA<SendProblem>().having((p) => p.detail, 'detail', 'nobody')));
+  });
+
+  test('mail.updated changes the unread count and reloads the inbox quietly', () async {
+    final (c, fake) = await started();
+    fake.folders['imap:me@example.org']!['inbox']!.insert(0, FakeMessage(id: '7:INBOX', subject: 'New!', fromName: 'X', fromEmail: 'x@example.org', body: 'new'));
+    fake.notify('mail.updated', {'accountId': 'imap:me@example.org', 'estimate': 3, 'checkedAt': 5, 'error': ''});
+    expect(c.unread['imap:me@example.org'], 3);
+    await Future<void>.delayed(const Duration(milliseconds: 400));
+    expect(c.messages.first.id, '7:INBOX');
+  });
+
+  test('a stale reader answer never replaces a newer one', () async {
+    final (c, _) = await started();
+    final first = c.open('2:INBOX');
+    final second = c.open('3:INBOX');
+    await Future.wait([first, second]);
+    expect(c.reader!.id, '3:INBOX');
+    expect(c.reader!.summary!.id, '3:INBOX');
+  });
+
+  test('Ctrl+A checks all, again none; actions take the checked rows', () async {
+    final (c, _) = await started();
+    c.checkAll();
+    expect(c.checked, hasLength(5));
+    c.checkAll();
+    expect(c.checked, isEmpty);
+    c.toggleCheck('2:INBOX');
+    expect(c.targets(), ['2:INBOX']);
+  });
+
+  test('moving (IMAP v) lists folders and moves out of the inbox', () async {
+    final (c, fake) = await started();
+    expect(c.canMove, isTrue);
+    expect(await c.moveTargets(), ['Projects', 'Receipts']);
+    c.setCursor(3);
+    await c.moveTo('Receipts');
+    expect(fake.folders['imap:me@example.org']!['Receipts']!.single.id, '3:INBOX');
+    expect(c.messages.map((m) => m.id), isNot(contains('3:INBOX')));
+  });
+}

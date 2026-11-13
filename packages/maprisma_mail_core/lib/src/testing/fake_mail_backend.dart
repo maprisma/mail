@@ -1,0 +1,353 @@
+/// An in-memory stand-in for `omamail serve` with omamail's answer shapes, for the controller
+/// tests, the widget tests and the offscreen screenshots (no process, no network, no keyring).
+library;
+
+import 'dart:async';
+import 'dart:convert';
+
+import '../api.dart';
+import '../rpc/client.dart';
+import '../rpc/wire.dart';
+
+final class FakeMessage {
+  FakeMessage({
+    required this.id,
+    required this.subject,
+    required this.fromName,
+    required this.fromEmail,
+    required this.body,
+    this.html,
+    this.unread = true,
+    this.starred = false,
+    this.minutesAgo = 10,
+    this.to = 'me@example.org',
+    this.messageId = '',
+    this.inReplyTo = '',
+    this.images = const [],
+  });
+  final String id, subject, fromName, fromEmail, body, to;
+  final String? html;
+  bool unread, starred;
+  int minutesAgo;
+  String messageId, inReplyTo;
+  final List<String> images;
+}
+
+final class FakeMailBackend implements RpcCaller {
+  FakeMailBackend({List<Map<String, Object?>>? accounts, Map<String, Map<String, List<FakeMessage>>>? folders, DateTime? now})
+      : now = now ?? DateTime(2026, 11, 13, 12),
+        registry = {
+          'version': 1,
+          'activeId': '',
+          'accounts': accounts ?? [],
+        },
+        folders = folders ?? {};
+
+  final DateTime now;
+  Map<String, Object?> registry;
+  int _revision = 0;
+
+  /// accountId → folder key (inbox, sent, archive, trash, …) → messages, newest first.
+  final Map<String, Map<String, List<FakeMessage>>> folders;
+  final secrets = <String, String>{};
+  final calls = <String>[];
+  final outbox = <String, List<Map<String, dynamic>>>{};
+  final sentRaw = <String>[];
+
+  /// Methods that answer with this error code (a failing server).
+  final failing = <String, String>{};
+
+  /// A password the fake IMAP/JMAP server accepts (others: mail_auth_failed).
+  String acceptedSecret = 'app-password';
+  final _notes = StreamController<RpcNotification>.broadcast(sync: true);
+  Stream<RpcNotification> get notifications => _notes.stream;
+
+  /// Sends queued mail now (as the outbox timer would).
+  void deliverDue() {
+    outbox.forEach((account, entries) {
+      for (final e in entries) {
+        if (e['state'] == 'queued') {
+          e['state'] = 'sent';
+          sentRaw.add(e['payload']['raw'] as String);
+          final decoded = utf8.decode(base64Url.decode(base64Url.normalize(e['payload']['raw'] as String)));
+          final subject = RegExp(r'^Subject: (.*)$', multiLine: true).firstMatch(decoded)?.group(1)?.trim() ?? '';
+          (folders[account] ??= {}).putIfAbsent('sent', () => []).insert(0, FakeMessage(id: 'sent-${sentRaw.length}', subject: subject, fromName: 'Me', fromEmail: 'me@example.org', body: decoded, unread: false, minutesAgo: 0));
+        }
+      }
+      _notes.add(RpcNotification('outbox.changed', {'accountId': account, 'revision': ++_revision, 'entries': entries}));
+    });
+  }
+
+  void notify(String method, Map<String, Object?> params) => _notes.add(RpcNotification(method, params));
+
+  String _id(Map<String, dynamic> a) {
+    final provider = asText(a['provider']);
+    final email = asText(a['email']).toLowerCase();
+    return provider.isEmpty || provider == 'gmail' ? email : '$provider:$email';
+  }
+
+  Map<String, Object?> summary(String accountId, String folder, FakeMessage m) {
+    final at = now.subtract(Duration(minutes: m.minutesAgo));
+    final labels = [if (m.unread) 'UNREAD', if (m.starred) 'STARRED', if (folder == 'inbox') 'INBOX', if (folder == 'sent') 'SENT'];
+    String two(int n) => n.toString().padLeft(2, '0');
+    return {
+      'id': m.id,
+      'subject': m.subject,
+      'snippet': m.body.replaceAll('\n', ' ').substring(0, m.body.length.clamp(0, 120)),
+      'from': {'display': m.fromName, 'name': m.fromName, 'email': m.fromEmail},
+      'replyTo': {'display': '', 'name': '', 'email': ''},
+      'to': [{'display': 'Me', 'name': 'Me', 'email': m.to}],
+      'cc': [],
+      'bcc': [],
+      'date': at.toUtc().toIso8601String(),
+      'time': m.minutesAgo < 60 ? '${m.minutesAgo}m' : '${two(at.hour)}:${two(at.minute)}',
+      'fullTime': 'Nov ${at.day}, ${at.year} ${two(at.hour)}:${two(at.minute)}',
+      'labelIds': labels,
+      'unread': m.unread,
+      'starred': m.starred,
+      'messageId': m.messageId.isEmpty ? '<${m.id}@example.org>' : m.messageId,
+      'inReplyTo': m.inReplyTo,
+      'threadId': m.id,
+      'thread': {'id': m.id, 'memberIds': [], 'count': 0, 'unread': false, 'flagged': false},
+      'isSent': folder == 'sent',
+      'isDraft': folder == 'drafts',
+      'inInbox': folder == 'inbox',
+    };
+  }
+
+  (String, FakeMessage)? _find(String accountId, String id) {
+    for (final e in (folders[accountId] ?? {}).entries) {
+      for (final m in e.value) {
+        if (m.id == id) return (e.key, m);
+      }
+    }
+    return null;
+  }
+
+  Map<String, Object?> _node(String name, List<Object?> children, [Map<String, String> attrs = const {}]) => {
+        'type': 'element',
+        'name': name,
+        'attrs': [for (final e in attrs.entries) {'name': e.key, 'value': e.value}],
+        'children': children,
+        'selfClosing': false,
+      };
+  Map<String, Object?> _text(String t) => {'type': 'text', 'text': t};
+
+  Map<String, Object?> _document(FakeMessage m, bool images) {
+    final paragraphs = [for (final p in m.body.split('\n\n')) _node('p', [_text(p)])];
+    return {
+      'type': 'root',
+      'children': [
+        ...paragraphs,
+        for (final src in m.images)
+          images ? _node('img', [], {'src': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'alt': 'Picture'}) : _node('p', [_text('Picture')]),
+        _node('p', [_node('a', [_text('Open the report')], {'href': 'https://example.org/report'})]),
+      ],
+    };
+  }
+
+  @override
+  Future<Object?> call(String method, [Map<String, Object?> params = const {}, Duration? timeout]) async {
+    calls.add(method);
+    await Future<void>.delayed(Duration.zero);
+    final fail = failing[method];
+    if (fail != null) throw RpcError(-32000, fail, method);
+    final accounts = [for (final a in registry['accounts'] as List) Map<String, dynamic>.from(a as Map)];
+    switch (method) {
+      case 'system.info':
+        return {'name': 'omamail', 'version': '0.11.0', 'protocol': 1, 'apiVersion': 7, 'methods': []};
+      case 'providers.snapshot':
+        Map<String, Object?> p(bool threads, {bool spam = false}) => {
+              'capabilities': {'archive': true, 'star': true, 'search': true, 'send': true, 'move': !threads, 'spam': spam, 'threads': threads, 'conversations': threads},
+              'queries': {
+                'inbox': 'folder:INBOX', 'unread': 'folder:INBOX UNSEEN', 'starred': 'folder:INBOX FLAGGED', 'sent': 'folder:\\Sent',
+                'drafts': 'folder:\\Drafts', 'archive': 'folder:\\Archive', 'spam': 'folder:\\Junk', 'trash': 'folder:\\Trash',
+              },
+              'nativeSync': true,
+            };
+        return {'imap': p(false), 'jmap': p(true, spam: true), 'gmail': p(true, spam: true), 'outlook': p(false), 'hey': p(false)};
+      case 'accounts.list':
+        return {
+          'accounts': [for (final a in accounts) {'id': _id(a), 'email': a['email'], 'provider': a['provider'] ?? 'gmail', 'label': a['label'] ?? '', 'pending': false}],
+          'activeId': registry['activeId'] ?? '',
+        };
+      case 'accounts.read':
+        return {'registry': registry, 'revision': 'r$_revision'};
+      case 'accounts.save':
+        if (params['revision'] != 'r$_revision') throw RpcError(-32000, 'accounts_conflict', method);
+        registry = Map<String, Object?>.from(params['registry'] as Map);
+        _revision++;
+        for (final a in registry['accounts'] as List) {
+          folders.putIfAbsent(_id(Map<String, dynamic>.from(a as Map)), () => {'inbox': []});
+        }
+        return {'revision': 'r$_revision'};
+      case 'credentials.put':
+        secrets['${params['kind']}/${params['accountId']}'] = params['secret'] as String;
+        return {'stored': true};
+      case 'credentials.delete':
+        secrets.remove('${params['kind']}/${params['accountId']}');
+        return {'deleted': true};
+      case 'imap.request':
+        final credential = params['credential'] as String;
+        if (!credential.endsWith(':$acceptedSecret')) throw RpcError(-32000, 'mail_auth_failed', method);
+        return {'data': ''};
+      case 'jmap.verify':
+        if (params['secret'] != acceptedSecret) throw RpcError(-32000, 'jmap_unauthorized', method);
+        return {'sessionUrl': 'https://api.example.org/jmap/session', 'authScheme': 'basic', 'accountId': 'u1', 'mailboxes': []};
+      case 'mail.watch' || 'mail.snapshot':
+        final id = asText(params['accountId']);
+        final count = (folders[id]?['inbox'] ?? []).where((m) => m.unread).length;
+        return {'accountId': id, 'estimate': count, 'checkedAt': 1, 'error': '', 'messages': [], 'sequence': 1};
+      case 'mail.check' || 'mail.unwatch' || 'reader.cancel' || 'cache.bodyClear':
+        return {'ok': true};
+      case 'mail.list':
+        final id = asText(params['account']);
+        final box = asText(params['mailbox']);
+        final q = asText(params['query']).toLowerCase();
+        var list = switch (box) {
+          'unread' => [for (final m in folders[id]?['inbox'] ?? <FakeMessage>[]) if (m.unread) m],
+          'starred' => [for (final m in folders[id]?['inbox'] ?? <FakeMessage>[]) if (m.starred) m],
+          _ => folders[id]?[box] ?? <FakeMessage>[],
+        };
+        if (q.isNotEmpty) list = [for (final m in list) if ('${m.subject} ${m.body} ${m.fromName}'.toLowerCase().contains(q)) m];
+        final folder = box == 'unread' || box == 'starred' ? 'inbox' : box;
+        return {'accountId': id, 'mailbox': box, 'messages': [for (final m in list) summary(id, folder, m)], 'nextPageToken': '', 'estimate': list.length};
+      case 'reader.open' || 'reader.render':
+        final id = asText(params['accountId']);
+        final found = _find(id, asText(params['id']));
+        if (found == null) throw RpcError(-32000, 'reader_not_found', method);
+        final (folder, m) = found;
+        final images = (params['options'] as Map?)?['allowRemoteImages'] == true;
+        final doc = _document(m, images);
+        final render = {
+          'document': doc,
+          'reader': {'document': doc, 'empty': false, 'images': images ? m.images.length : 0, 'blockedImages': images ? 0 : m.images.length, 'tooHeavy': false},
+          'blockedImages': images ? 0 : m.images.length,
+          'remoteImageSources': m.images,
+          'remoteImages': m.images.length,
+          'revision': 'rev-${m.id}-$images',
+        };
+        if (method == 'reader.render') return {'nativeRender': render};
+        return {
+          'id': m.id,
+          'hasHtml': m.html != null,
+          'readerKey': '1',
+          'nativeSummary': summary(id, folder, m),
+          'nativeContent': {'body': {'text': m.body, 'source': 'plain', 'bodyDirection': 'ltr'}, 'attachments': []},
+          'nativeRender': render,
+        };
+      case 'public.image':
+        return {'data': 'data:image/png;base64,iVBORw0KGgo='};
+      case 'mail.act':
+        final id = asText(params['account']);
+        final op = asText(params['operation']);
+        final ids = [for (final x in params['ids'] as List) '$x'];
+        for (final target in ids) {
+          final found = _find(id, target);
+          if (found == null) continue;
+          final (folder, m) = found;
+          switch (op) {
+            case 'read':
+              m.unread = false;
+            case 'unread':
+              m.unread = true;
+            case 'star':
+              m.starred = true;
+            case 'unstar':
+              m.starred = false;
+            case 'archive' || 'trash' || 'spam':
+              folders[id]![folder]!.remove(m);
+              folders[id]!.putIfAbsent(op, () => []).insert(0, m);
+          }
+        }
+        return {'accountId': id, 'operation': op, 'dryRun': false, 'executed': true, 'requestedIds': ids, 'targetIds': ids, 'succeededIds': ids, 'failedIds': []};
+      case 'imap.folders':
+        return {'folders': [{'id': 'INBOX'}, {'id': 'Projects'}, {'id': 'Receipts'}], 'special': {}, 'capabilities': [], 'labels': []};
+      case 'imap.modify':
+        final id = asText(params['accountId']);
+        final dest = asText((params['addLabelIds'] as List).first);
+        for (final target in params['ids'] as List) {
+          final found = _find(id, '$target');
+          if (found == null) continue;
+          folders[id]![found.$1]!.remove(found.$2);
+          folders[id]!.putIfAbsent(dest, () => []).add(found.$2);
+        }
+        return {'ok': true};
+      case 'account.conversation':
+        final thread = asMap(params['thread']);
+        final ids = [for (final x in asList(thread['memberIds'])) '$x'];
+        final reversed = ids.reversed.toList();
+        final known = {for (final m in asList(params['messages'])) asText(asMap(m)['id']): asMap(m)};
+        return {
+          'thread': thread,
+          'memberIds': ids,
+          'caption': ids.length < 2 ? '' : '${ids.length} messages',
+          'showsRail': ids.length >= 2,
+          'stops': [
+            for (final id in reversed)
+              {'id': id, 'known': known.containsKey(id), 'open': id == params['selectedId'], 'sender': asText(asMap(known[id]?['from'])['display']), 'time': asText(known[id]?['time']), 'unread': known[id]?['unread'] == true, 'flagged': false, 'mailbox': ''},
+          ],
+          'navigation': {
+            for (var i = 0; i < reversed.length; i++)
+              reversed[i]: {'previous': i > 0 ? reversed[i - 1] : '', 'next': i + 1 < reversed.length ? reversed[i + 1] : ''},
+          },
+        };
+      case 'message.composeText':
+        final s = asMap(params['summary']);
+        final quote = asText(params['body']).split('\n').map((l) => '> $l').join('\n');
+        return {'body': '\n\nOn ${s['fullTime']}, ${asMap(s['from'])['display']} wrote:\n$quote', 'quote': quote, 'replySubject': 'Re: ${s['subject']}'};
+      case 'message.compose':
+        final f = asMap(params['fields']);
+        final text = 'From: ${f['fromName']} <${f['from']}>\r\nTo: ${f['to']}\r\nSubject: ${f['subject']}\r\n\r\n${f['body']}';
+        return {'raw': base64Url.encode(utf8.encode(text)).replaceAll('=', ''), 'draftId': ''};
+      case 'outbox.enqueue':
+        final id = asText(params['accountId']);
+        final entries = outbox.putIfAbsent(id, () => []);
+        entries.add({'id': params['sendId'], 'accountId': id, 'provider': params['provider'], 'payload': params['payload'], 'state': 'queued', 'dueAt': now.millisecondsSinceEpoch + 10000});
+        final snap = {'accountId': id, 'revision': ++_revision, 'entries': [for (final e in entries) {...e}..remove('payload')]};
+        _notes.add(RpcNotification('outbox.changed', snap));
+        return {'id': params['sendId'], 'snapshot': snap};
+      case 'outbox.undo':
+        final id = asText(params['accountId']);
+        final entry = (outbox[id] ?? []).lastWhere((e) => e['state'] == 'queued' && (params['sendId'] == null || e['id'] == params['sendId']),
+            orElse: () => throw RpcError(-32000, 'outbox_not_queued', method));
+        entry['state'] = 'cancelled';
+        final snap = {'accountId': id, 'revision': ++_revision, 'entries': outbox[id]};
+        return {'id': entry['id'], 'snapshot': snap};
+      case 'outbox.flush':
+        deliverDue();
+        return {'accountId': asText(params['accountId']), 'entries': outbox[asText(params['accountId'])] ?? []};
+      case 'outbox.snapshot':
+        final id = asText(params['accountId']);
+        return {'accountId': id, 'revision': _revision, 'entries': outbox[id] ?? []};
+    }
+    throw RpcError(-32601, 'Method not found', method);
+  }
+}
+
+/// Mail for screenshots and widget tests: one IMAP account with a small inbox (a conversation,
+/// an HTML message with a blocked picture).
+FakeMailBackend demoBackend() => FakeMailBackend(
+      accounts: [
+        {'provider': 'imap', 'email': 'me@example.org', 'senderName': 'Robin Example', 'label': 'Work', 'imap': {'imapHost': 'imap.example.org'}},
+        {'provider': 'jmap', 'email': 'robin@fastmail.example', 'label': 'Home', 'jmap': {'sessionUrl': 'https://api.example.org/jmap/session'}},
+      ],
+      folders: {
+        'imap:me@example.org': {
+          'inbox': [
+            FakeMessage(id: '6:INBOX', subject: 'Re: Lunch on Friday?', fromName: 'Margaret Hamilton', fromEmail: 'margaret@example.org', body: 'Friday works for me. The usual place at noon?\n\n> Shall we have lunch on Friday?', minutesAgo: 5, inReplyTo: '<5:INBOX@example.org>'),
+            FakeMessage(id: '5:INBOX', subject: 'Lunch on Friday?', fromName: 'Linus', fromEmail: 'linus@example.org', body: 'Shall we have lunch on Friday?', minutesAgo: 40, unread: false),
+            FakeMessage(id: '4:INBOX', subject: 'Quarterly report', fromName: 'Grace Hopper', fromEmail: 'grace@example.org', body: 'The report is ready.\n\nThe figures for the third quarter are in the attached chart. Revenue is up eight percent.\n\nGrace', html: '<p>…</p>', images: ['https://images.example.org/chart.png'], minutesAgo: 95, starred: true),
+            FakeMessage(id: '3:INBOX', subject: 'Your parcel is on its way', fromName: 'Parcel Service', fromEmail: 'noreply@parcels.example', body: 'Your parcel 4711 left the depot and arrives tomorrow between 10 and 14.', minutesAgo: 300, unread: false),
+            FakeMessage(id: '2:INBOX', subject: 'Welcome to Maprisma Mail', fromName: 'Ada Lovelace', fromEmail: 'ada@example.org', body: 'Hello!\n\nThis is the first message in your new mail app.\n\nAda', minutesAgo: 1440, unread: false),
+          ],
+          'sent': [FakeMessage(id: '1:Sent', subject: 'Notes', fromName: 'Robin Example', fromEmail: 'me@example.org', body: 'My notes.', unread: false, minutesAgo: 2000)],
+          'archive': [],
+          'trash': [],
+          'drafts': [],
+        },
+        'jmap:robin@fastmail.example': {
+          'inbox': [FakeMessage(id: 'M1', subject: 'Book club', fromName: 'Hedy', fromEmail: 'hedy@example.org', body: 'Next book: Dune.', minutesAgo: 60)],
+        },
+      },
+    )..registry['activeId'] = 'imap:me@example.org';
