@@ -1,5 +1,11 @@
 # Maprisma Mail: proposal (draft 2, 2026-11-13)
 
+**Decided (Uwe, 2026-11-13):**
+- Data: (b) own folders, with an import from omamail.
+- Scope: v1 as proposed below.
+- Publishing: public as `maprisma/mail`.
+- Accounts first: **Gmail** (app password and IMAP; OAuth later) and **iCloud/Fastmail/IMAP/JMAP**. Gmail moves into step 1 through IMAP.
+
 Maprisma Mail is a Flutter mail app for the Maprisma family (COSMIC, KDE, Hyprland). It is built on the **omamail** Rust backend (MIT, Jason Lee/huacnlee), and its AI help works through the user's **shared AI helper**.
 
 The sources:
@@ -69,7 +75,7 @@ Draft 2 takes most of round 2 on board. Where it differs, the reason is given.
 - Newsletter digest; follow-up reminders.
 
 ## Steps (vertical slices: something usable early)
-1. **Daily use with IMAP/JMAP:**
+1. **Daily use with IMAP/JMAP and Gmail by app password:**
    - Backend bundle, the core package and its contract tests.
    - IMAP and JMAP accounts.
    - Three columns, threads, reader, keys, the theme.
