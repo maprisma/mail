@@ -19,6 +19,7 @@ import email.utils
 import json
 import os
 import re
+import select
 import signal
 import socket
 import ssl
@@ -149,10 +150,53 @@ def header_value(raw, name):
     return ""
 
 
+class SocketReader:
+    """Lines and exact reads from a socket with an explicit buffer. Waiting for input is a
+    readiness poll (`ready`), never a socket timeout: a timed-out `socket.makefile()` reader
+    is broken for good ("cannot read from timed out object"), so IDLE could not sit quietly."""
+
+    def __init__(self, conn):
+        self.conn, self.buf = conn, bytearray()
+
+    def _fill(self):
+        chunk = self.conn.recv(65536)
+        if not chunk:
+            return False
+        self.buf += chunk
+        return True
+
+    def readline(self, limit=1 << 20):
+        while True:
+            i = self.buf.find(b"\n")
+            if i >= 0 or len(self.buf) >= limit:
+                end = min(i + 1 if i >= 0 else limit, limit)
+                line = bytes(self.buf[:end])
+                del self.buf[:end]
+                return line
+            if not self._fill():
+                line = bytes(self.buf)
+                self.buf.clear()
+                return line
+
+    def read(self, n):
+        while len(self.buf) < n and self._fill():
+            pass
+        data = bytes(self.buf[:n])
+        del self.buf[:n]
+        return data
+
+    def ready(self, timeout):
+        """Input is waiting (buffered, decrypted but unread, or on the socket)."""
+        if self.buf or (isinstance(self.conn, ssl.SSLSocket) and self.conn.pending()):
+            return True
+        readable, _, _ = select.select([self.conn], [], [], timeout)
+        return bool(readable)
+
+
 class Session:
     def __init__(self, server, conn):
         self.server, self.conn = server, conn
-        self.file = conn.makefile("rb")
+        self.file = SocketReader(conn)
         self.selected = None
         self.readonly = False
         self.authed = False
@@ -228,7 +272,7 @@ class Session:
         elif cmd == "STARTTLS":
             self.send(f"{tag} OK Begin TLS\r\n")
             self.conn = self.server.context.wrap_socket(self.conn, server_side=True)
-            self.file = self.conn.makefile("rb")
+            self.file = SocketReader(self.conn)
         elif cmd == "NOOP" or cmd == "CHECK":
             self.untagged_updates()
             self.send(f"{tag} OK done\r\n")
@@ -350,23 +394,13 @@ class Session:
 
     def idle(self, tag):
         self.send("+ idling\r\n")
-        self.conn.settimeout(0.3)
-        try:
-            while True:
-                try:
-                    line = self.readline()
-                except (socket.timeout, TimeoutError):
-                    self.untagged_updates()
-                    continue
-                except ssl.SSLError as error:
-                    if "timed out" in str(error):
-                        self.untagged_updates()
-                        continue
-                    raise
-                if line.strip().upper() == b"DONE":
-                    break
-        finally:
-            self.conn.settimeout(None)
+        while True:
+            # Quiet for a while: tell what changed, and keep waiting (the session stays usable).
+            if not self.file.ready(0.3):
+                self.untagged_updates()
+                continue
+            if self.readline().strip().upper() == b"DONE":
+                break
         self.send(f"{tag} OK idle done\r\n")
 
     def targets(self, uid_mode, setspec):
@@ -583,7 +617,7 @@ class Session:
 class SmtpSession:
     def __init__(self, server, conn):
         self.server, self.conn = server, conn
-        self.file = conn.makefile("rb")
+        self.file = SocketReader(conn)
         self.authed = False
 
     def send(self, text):
@@ -611,7 +645,7 @@ class SmtpSession:
                 elif verb == "STARTTLS":
                     self.send("220 go ahead\r\n")
                     self.conn = self.server.context.wrap_socket(self.conn, server_side=True)
-                    self.file = self.conn.makefile("rb")
+                    self.file = SocketReader(self.conn)
                 elif verb == "AUTH":
                     parts = arg.split(" ")
                     user = pw = None
@@ -690,11 +724,12 @@ class Server:
     def deliver(self, sender, rcpts, data):
         with LOCK:
             self.sent += 1
-            path = os.path.join(self.dir, "outgoing", f"{self.sent}.eml")
+            number = self.sent  # once, under the lock: the .eml and its .json share it
+        path = os.path.join(self.dir, "outgoing", f"{number}.eml")
         with open(path + ".tmp", "wb") as f:
             f.write(data)
         os.rename(path + ".tmp", path)
-        with open(os.path.join(self.dir, "outgoing", f"{self.sent}.json"), "w") as f:
+        with open(os.path.join(self.dir, "outgoing", f"{number}.json"), "w") as f:
             json.dump({"from": sender, "to": rcpts}, f)
         self.log(f"smtp delivered {len(data)} bytes to {len(rcpts)} recipients")
         if any(r.lower() == self.address.lower() for r in rcpts):
