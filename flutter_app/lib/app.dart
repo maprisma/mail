@@ -58,6 +58,8 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     saved: parseWindowSize(settings['window_size']),
     geometry: AppWindow.geometry,
     save: (w, h) async => widget.services.settings.set('window_size', [w, h]),
+    // Maprisma Tiling on KDE sizes the window without GTK knowing (window_size.dart)
+    tiled: () => tiledByMaprismaTiling('com.maprisma.Mail'),
   );
 
   @override
@@ -67,6 +69,8 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
     AppWindow.listen(onCloseRequest: () async {
+      // a resize right before closing is saved first (the process may end)
+      await _windowSize.flush();
       final h = home.currentState;
       if (h == null) {
         await AppWindow.close();

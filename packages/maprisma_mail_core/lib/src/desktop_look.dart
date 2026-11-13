@@ -14,7 +14,8 @@ enum DesktopId { cosmic, kde, hyprland, other }
 
 /// COSMIC / KDE / Hyprland / other from XDG_CURRENT_DESKTOP; MAPRISMA_MAIL_DESKTOP overrides it.
 /// Only when XDG_CURRENT_DESKTOP is unset or empty: the session's name (XDG_SESSION_DESKTOP,
-/// DESKTOP_SESSION), then Hyprland's or Plasma's own variables; anything unclear stays other.
+/// DESKTOP_SESSION), then a live Hyprland ([hyprlandSocketLive]) or Plasma's own variable; anything
+/// unclear stays other.
 DesktopId detectDesktop(Map<String, String> env) {
   final forced = env['MAPRISMA_MAIL_DESKTOP']?.toLowerCase();
   for (final d in DesktopId.values) {
@@ -32,9 +33,18 @@ DesktopId detectDesktop(Map<String, String> env) {
   if (current.isNotEmpty) return named(current) ?? DesktopId.other;
   final session = named(env['XDG_SESSION_DESKTOP']) ?? named(env['DESKTOP_SESSION'] == null ? null : p.basename(env['DESKTOP_SESSION']!));
   if (session != null) return session;
-  if ((env['HYPRLAND_INSTANCE_SIGNATURE'] ?? '').isNotEmpty) return DesktopId.hyprland;
+  if (hyprlandSocketLive(env)) return DesktopId.hyprland;
   if (env['KDE_FULL_SESSION'] == 'true') return DesktopId.kde;
   return DesktopId.other;
+}
+
+/// HYPRLAND_INSTANCE_SIGNATURE names a Hyprland whose socket is there
+/// (`$XDG_RUNTIME_DIR/hypr/<signature>/.socket.sock`). The variable alone proves nothing: after a
+/// Hyprland session it stays in the systemd user environment, so COSMIC and KDE apps see it too.
+bool hyprlandSocketLive(Map<String, String> env) {
+  final signature = env['HYPRLAND_INSTANCE_SIGNATURE'] ?? '', runtime = env['XDG_RUNTIME_DIR'] ?? '';
+  if (signature.isEmpty || signature.contains('/') || signature.startsWith('.') || !runtime.startsWith('/')) return false;
+  return FileSystemEntity.typeSync(p.join(runtime, 'hypr', signature, '.socket.sock')) != FileSystemEntityType.notFound;
 }
 
 /// What the reader needs: the environment, the home and config folders, and a way to ask
@@ -252,9 +262,13 @@ String? ronField(String text, String key) {
   return null;
 }
 
-/// A RON colour `(red: 0.1, green: …, blue: …)` as #rrggbb, or null.
+/// A RON colour `(red: 0.1, green: …, blue: …)` (schema v1) or `"#RRGGBBAA"` (v2) as #rrggbb, or
+/// null.
 String? ronColor(String? value) {
   if (value == null) return null;
+  // COSMIC 1.x (schema v2) writes colours as "#RRGGBBAA" strings.
+  final hexString = RegExp(r'^"?#([0-9a-fA-F]{6})(?:[0-9a-fA-F]{2})?"?$').firstMatch(value.trim());
+  if (hexString != null) return '#${hexString[1]!.toLowerCase()}';
   int? part(String name) {
     final m = RegExp('$name:\\s*([0-9.eE+-]+)').firstMatch(value);
     final v = m == null ? null : double.tryParse(m[1]!);

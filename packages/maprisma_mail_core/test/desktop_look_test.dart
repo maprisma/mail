@@ -16,7 +16,15 @@ void main() {
     expect(detectDesktop({'XDG_SESSION_DESKTOP': 'KDE'}), DesktopId.kde);
     expect(detectDesktop({'DESKTOP_SESSION': '/usr/share/wayland-sessions/plasma'}), DesktopId.kde);
     expect(detectDesktop({'XDG_SESSION_DESKTOP': 'COSMIC'}), DesktopId.cosmic);
-    expect(detectDesktop({'XDG_CURRENT_DESKTOP': '', 'HYPRLAND_INSTANCE_SIGNATURE': 'abc'}), DesktopId.hyprland);
+    // the signature counts only with its socket (a stale one stays in systemd's environment)
+    expect(detectDesktop({'XDG_CURRENT_DESKTOP': '', 'HYPRLAND_INSTANCE_SIGNATURE': 'abc'}), DesktopId.other);
+    final runtime = Directory.systemTemp.createTempSync('mail-rt');
+    addTearDown(() => runtime.deleteSync(recursive: true));
+    final live = {'XDG_CURRENT_DESKTOP': '', 'HYPRLAND_INSTANCE_SIGNATURE': 'abc', 'XDG_RUNTIME_DIR': runtime.path};
+    expect(detectDesktop(live), DesktopId.other);
+    File('${runtime.path}/hypr/abc/.socket.sock').createSync(recursive: true);
+    expect(detectDesktop(live), DesktopId.hyprland);
+    expect(detectDesktop({...live, 'XDG_CURRENT_DESKTOP': 'KDE'}), DesktopId.kde);
     expect(detectDesktop({'KDE_FULL_SESSION': 'true'}), DesktopId.kde);
     expect(detectDesktop({'DESKTOP_SESSION': 'gnome'}), DesktopId.other);
     expect(detectDesktop({}), DesktopId.other);
@@ -53,6 +61,22 @@ void main() {
       expect((look['colors'] as Map)['background'], '#1a2234');
       expect(look['rounding'], 14);
       expect(look['is_dark'], isTrue);
+    });
+
+    test('v2 as COSMIC 1.0 writes it: colours as "#RRGGBBAA" strings', () async {
+      Directory('${home.path}/$dark/v1').createSync(recursive: true);
+      write('$dark/v2/accent', '(\n    base: "#4DD6C8FF",\n    hover: "#4FBFB8FF",\n    on: "#000000FF",\n)');
+      write('$dark/v2/background', '(\n    base: "#1A2234FF",\n    component: (\n        base: "#2D3649FF",\n        on: "#FFFFFFFF",\n    ),\n    on: "#CDD6EEFF",\n)');
+      write('$dark/v2/success', '(\n    base: "#5EDB8CFF",\n)');
+      write('$dark/v2/corner_radii', radii);
+      write('.config/cosmic/com.system76.CosmicTheme.Mode/v1/is_dark', 'true');
+      final colors = (await desktopLook(ctx()))['colors'] as Map;
+      expect(colors['accent'], '#4dd6c8');
+      expect(colors['background'], '#1a2234');
+      expect(colors['foreground'], '#cdd6ee');
+      expect(colors['green'], '#5edb8c');
+      expect(ronColor('"#4DD6C880"'), '#4dd6c8');
+      expect(ronColor('"#4DD6"'), isNull);
     });
 
     test('an older COSMIC with v1 only still reads', () async {

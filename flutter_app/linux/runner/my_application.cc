@@ -1,5 +1,7 @@
 #include "my_application.h"
 
+#include "desktop_session.h"
+
 #include <flutter_linux/flutter_linux.h>
 
 #include "flutter/generated_plugin_registrant.h"
@@ -76,9 +78,8 @@ static FlValue* window_geometry(GtkWindow* window) {
   GdkWindowState state = gdk_window != nullptr ? gdk_window_get_state(gdk_window) : (GdkWindowState)0;
   // Hyprland reports every window as maximised and tiled, floating ones too: there only full
   // screen means the size isn't the user's (the maprisma-app rule).
-  const gchar* hypr = g_getenv("HYPRLAND_INSTANCE_SIGNATURE");
   GdkWindowState busy = (GdkWindowState)(GDK_WINDOW_STATE_FULLSCREEN |
-      ((hypr != nullptr && hypr[0] != '\0') ? 0 : (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_TILED)));
+      (maprisma_on_hyprland() ? 0 : (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_TILED)));
   gboolean free = gtk_widget_get_visible(GTK_WIDGET(window)) && (state & busy) == 0;
   FlValue* map = fl_value_new_map();
   fl_value_set_string_take(map, "width", fl_value_new_int(width));
