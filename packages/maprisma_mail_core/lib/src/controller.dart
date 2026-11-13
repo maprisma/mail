@@ -1,0 +1,873 @@
+/// The mail window's state and what it does: the Dart port of the orchestration omamail keeps
+/// in QML (ui/account/MailAccount.qml, SendQueue.qml, BackendSync.qml, Conversation.js) for
+/// the first slice — accounts, mailboxes, the list with its cursor and checks, the reader and
+/// its conversation rail, triage actions with optimistic display, sending through the outbox
+/// with undo, and background checks for the unread counts.
+///
+/// Stale answers are dropped by generation counters: a list or a reader answer only lands
+/// when it still belongs to the account, mailbox and message on screen.
+library;
+
+import 'dart:async';
+
+import 'api.dart';
+import 'models.dart';
+import 'notifier.dart';
+import 'rpc/client.dart';
+import 'rpc/wire.dart';
+import 'threads.dart';
+
+/// The reader's state for the open message.
+final class ReaderState {
+  ReaderState(this.id);
+  final String id;
+  bool loading = true;
+  String error = '';
+  Map<String, dynamic> view = const {};
+  bool imagesLoaded = false, imagesLoading = false;
+  Map<String, dynamic> conversation = const {};
+
+  Summary? get summary => view['nativeSummary'] is Map ? Summary(asMap(view['nativeSummary'])) : null;
+  Map<String, dynamic> get render => asMap(view['nativeRender']);
+  String get plainText => asText(asMap(asMap(view['nativeContent'])['body'])['text']);
+  bool get hasHtml => view['hasHtml'] == true;
+  int get blockedImages => render['blockedImages'] is int ? render['blockedImages'] as int : 0;
+  List<String> get remoteImageSources => [for (final s in asList(render['remoteImageSources'])) asText(s)];
+  List<Map<String, dynamic>> get attachments => [for (final a in asList(asMap(view['nativeContent'])['attachments'])) asMap(a)];
+
+  /// The document for [mode], or null (plain text then).
+  DocNode? document(ReaderMode mode) {
+    if (mode == ReaderMode.plain || !hasHtml) return null;
+    final doc = mode == ReaderMode.reading ? asMap(render['reader'])['document'] : render['document'];
+    if (doc is! Map) return null;
+    return DocNode(Map<String, dynamic>.from(doc));
+  }
+
+  List<Map<String, dynamic>> get stops => [for (final s in asList(conversation['stops'])) asMap(s)];
+  bool get showsRail => stops.length >= 2;
+  String get caption => asText(conversation['caption']);
+  Map<String, dynamic> navigation(String id) => asMap(asMap(conversation['navigation'])[id]);
+}
+
+final class _LastSend {
+  _LastSend(this.sendId, this.accountId, this.draft);
+  final String sendId, accountId;
+  final Draft draft;
+}
+
+final class MailController extends Notifier {
+  MailController({
+    required this.api,
+    required Stream<RpcNotification> notifications,
+    Stream<void>? backendRestarted,
+    this.pageSize = 50,
+    this.undoSeconds = 10,
+    this.checkSeconds = 120,
+  }) {
+    _subscriptions.add(notifications.listen(_onNotification));
+    if (backendRestarted != null) {
+      _subscriptions.add(backendRestarted.listen((_) => unawaited(_afterRestart())));
+    }
+  }
+
+  final MailApi api;
+  final _subscriptions = <StreamSubscription<Object?>>[];
+  int pageSize;
+
+  /// Seconds a sent message waits in the outbox (Undo send, Alt+Z) — 0 to 60.
+  int undoSeconds;
+
+  /// Seconds between background checks (30–3600).
+  int checkSeconds;
+
+  // --- state ----------------------------------------------------------------------------
+  bool started = false;
+  String startError = '';
+  Map<String, ProviderInfo> providers = {};
+  List<MailAccount> accounts = [];
+  String activeId = '';
+  String mailbox = 'inbox';
+  String query = '';
+  List<Summary> messages = [];
+  String nextPageToken = '';
+  int estimate = 0;
+  bool loading = false, loadingMore = false;
+  String listError = '';
+  int cursor = 0;
+  final checked = <String>{};
+  ReaderState? reader;
+
+  /// The member open in the reader when it is not the list's row (n/p on the rail).
+  String? get openId => reader?.id;
+  final unread = <String, int>{};
+  final checkErrors = <String, String>{};
+  final outbox = <String, List<OutboxEntry>>{};
+  Notice? notice;
+  int _noticeSerial = 0;
+  _LastSend? _lastSend;
+
+  int _listGeneration = 0, _readerGeneration = 0;
+  Timer? _quietReload;
+
+  MailAccount? get account => accounts.where((a) => a.id == activeId).firstOrNull;
+  ProviderInfo get provider => providers[account?.provider] ?? ProviderInfo.fallback;
+  List<String> get mailboxes => provider.mailboxes;
+  Summary? get current => cursor >= 0 && cursor < messages.length ? messages[cursor] : null;
+
+  /// Something is queued or being sent: the window hides instead of quitting.
+  bool get sending => outbox.values.any((entries) => entries.any((e) => e.queued || e.sending));
+
+  /// The send Alt+Z can still take back, or null.
+  OutboxEntry? get undoable {
+    final last = _lastSend;
+    if (last == null) return null;
+    return outbox[last.accountId]?.where((e) => e.id == last.sendId && e.queued).firstOrNull;
+  }
+
+  void tell(String code, [List<Object?> values = const [], bool error = false]) {
+    notice = Notice(++_noticeSerial, code, values, error);
+    notify();
+  }
+
+  // --- start, accounts ------------------------------------------------------------------------
+  Future<void> start() async {
+    try {
+      final snapshot = await api.providersSnapshot();
+      providers = {for (final e in snapshot.entries) if (e.value is Map) e.key: ProviderInfo(asMap(e.value))};
+      await reloadAccounts();
+      started = true;
+      startError = '';
+      notify();
+      await _watchAll();
+      if (activeId.isNotEmpty) await load();
+    } on RpcError catch (e) {
+      startError = e.message;
+      started = true;
+      notify();
+    }
+  }
+
+  Future<void> reloadAccounts() async {
+    final list = await api.accountsList();
+    final entries = <String, Map<String, dynamic>>{};
+    try {
+      final read = await api.accountsRead();
+      for (final a in asList(asMap(read['registry'])['accounts'])) {
+        final m = asMap(a);
+        final provider = asText(m['provider']).toLowerCase();
+        final email = asText(m['email']).trim().toLowerCase();
+        entries[provider.isEmpty || provider == 'gmail' ? email : '$provider:$email'] = m;
+      }
+    } on RpcError {
+      // the names stay empty
+    }
+    accounts = [
+      for (final a in asList(list['accounts']))
+        if (asText(asMap(a)['id']).isNotEmpty && asMap(a)['pending'] != true)
+          MailAccount(
+            id: asText(asMap(a)['id']),
+            email: asText(asMap(a)['email']),
+            provider: asText(asMap(a)['provider']),
+            label: asText(asMap(a)['label']),
+            senderName: asText(entries[asText(asMap(a)['id'])]?['senderName']),
+          ),
+    ];
+    if (!accounts.any((a) => a.id == activeId)) {
+      final backendActive = asText(list['activeId']);
+      activeId = accounts.any((a) => a.id == backendActive) ? backendActive : (accounts.isEmpty ? '' : accounts.first.id);
+      _clearView();
+    }
+    unread.removeWhere((id, _) => !accounts.any((a) => a.id == id));
+    notify();
+  }
+
+  Future<void> _watchAll() async {
+    for (final a in accounts) {
+      await _watch(a);
+    }
+  }
+
+  Future<void> _watch(MailAccount a) async {
+    final info = providers[a.provider] ?? ProviderInfo.fallback;
+    final query = asText(info.queries['unread']);
+    if (query.isEmpty) return;
+    try {
+      final snapshot = await api.mailWatch(a.id, query: query, intervalSec: checkSeconds, pageSize: 25);
+      _applyCheck(snapshot);
+      await api.mailCheck(a.id);
+    } on RpcError catch (e) {
+      checkErrors[a.id] = e.message;
+    }
+  }
+
+  Future<void> _afterRestart() async {
+    // A new backend knows no watches and no open reader.
+    await _watchAll();
+    if (activeId.isNotEmpty) await load(quiet: true);
+  }
+
+  /// After the setup page added [id]: show it.
+  Future<void> accountAdded(String id) async {
+    await reloadAccounts();
+    final a = accounts.where((x) => x.id == id).firstOrNull;
+    if (a != null) {
+      await _watch(a);
+      await selectAccount(id);
+    }
+  }
+
+  Future<void> accountRemoved(String id) async {
+    unread.remove(id);
+    outbox.remove(id);
+    if (activeId == id) activeId = '';
+    await reloadAccounts();
+    if (activeId.isNotEmpty) await load();
+  }
+
+  Future<void> selectAccount(String id) async {
+    if (!accounts.any((a) => a.id == id)) return;
+    activeId = id;
+    mailbox = 'inbox';
+    query = '';
+    _clearView();
+    notify();
+    await load();
+  }
+
+  /// Alt+1–0: the n-th account (0-based).
+  Future<void> selectAccountAt(int index) async {
+    if (index >= 0 && index < accounts.length) await selectAccount(accounts[index].id);
+  }
+
+  Future<void> selectMailbox(String key) async {
+    if (!mailboxes.contains(key)) return;
+    mailbox = key;
+    query = '';
+    _clearView();
+    notify();
+    await load();
+  }
+
+  /// Ctrl+1–9: the n-th mailbox (0-based).
+  Future<void> selectMailboxAt(int index) async {
+    final boxes = mailboxes;
+    if (index >= 0 && index < boxes.length) await selectMailbox(boxes[index]);
+  }
+
+  Future<void> search(String text) async {
+    query = text.trim();
+    _clearView();
+    notify();
+    await load();
+  }
+
+  void _clearView() {
+    messages = [];
+    nextPageToken = '';
+    estimate = 0;
+    cursor = 0;
+    checked.clear();
+    reader = null;
+    listError = '';
+    _listGeneration++;
+    _readerGeneration++;
+  }
+
+  // --- the list ----------------------------------------------------------------------------
+  /// Loads the first page. [quiet]: no spinner, the cursor stays on its message.
+  Future<void> load({bool quiet = false}) async {
+    final a = account;
+    if (a == null) return;
+    final generation = ++_listGeneration;
+    final keep = current?.id;
+    if (!quiet) {
+      loading = true;
+      listError = '';
+      notify();
+    }
+    try {
+      final page = await api.mailList(a.id, mailbox: mailbox, query: query, limit: pageSize);
+      if (generation != _listGeneration) return;
+      messages = [for (final m in asList(page['messages'])) Summary(asMap(m))];
+      nextPageToken = asText(page['nextPageToken']);
+      estimate = page['estimate'] is int ? page['estimate'] as int : messages.length;
+      final at = keep == null ? -1 : messages.indexWhere((m) => m.id == keep);
+      cursor = at >= 0 ? at : (cursor < messages.length ? cursor : (messages.isEmpty ? 0 : messages.length - 1));
+      checked.removeWhere((id) => !messages.any((m) => m.id == id));
+      listError = '';
+    } on RpcError catch (e) {
+      if (generation != _listGeneration) return;
+      if (!quiet) listError = e.message;
+    } finally {
+      if (generation == _listGeneration) {
+        loading = false;
+        notify();
+      }
+    }
+  }
+
+  Future<void> loadMore() async {
+    final a = account;
+    if (a == null || nextPageToken.isEmpty || loadingMore) return;
+    final generation = _listGeneration;
+    loadingMore = true;
+    notify();
+    try {
+      final page = await api.mailList(a.id, mailbox: mailbox, query: query, limit: pageSize, pageToken: nextPageToken);
+      if (generation != _listGeneration) return;
+      final known = {for (final m in messages) m.id};
+      messages = [...messages, for (final m in asList(page['messages'])) if (!known.contains(asText(asMap(m)['id']))) Summary(asMap(m))];
+      nextPageToken = asText(page['nextPageToken']);
+    } on RpcError catch (e) {
+      if (generation == _listGeneration) tell('load_more_failed', [e.message], true);
+    } finally {
+      loadingMore = false;
+      notify();
+    }
+  }
+
+  /// F5 / Ctrl+R: a check now and the list again.
+  Future<void> refresh() async {
+    final a = account;
+    if (a == null) return;
+    try {
+      await api.mailCheck(a.id);
+    } on RpcError {
+      // the list still reloads
+    }
+    await load(quiet: messages.isNotEmpty);
+  }
+
+  /// j/k: moves the cursor; with [open] (the reader is showing) opens that message.
+  Future<void> moveCursor(int delta, {bool? open}) async {
+    if (messages.isEmpty) return;
+    final next = (cursor + delta).clamp(0, messages.length - 1);
+    final changed = next != cursor;
+    cursor = next;
+    notify();
+    if ((open ?? reader != null) && (changed || reader?.id != messages[cursor].id)) await this.open(messages[cursor].id);
+    if (cursor >= messages.length - 5 && nextPageToken.isNotEmpty) unawaited(loadMore());
+  }
+
+  void setCursor(int index) {
+    if (index < 0 || index >= messages.length) return;
+    cursor = index;
+    notify();
+  }
+
+  /// x / Space: checks or unchecks the cursor's row.
+  void toggleCheck([String? id]) {
+    final target = id ?? current?.id;
+    if (target == null) return;
+    if (!checked.remove(target)) checked.add(target);
+    notify();
+  }
+
+  /// Ctrl+A: every loaded row, or none.
+  void checkAll() {
+    if (checked.length == messages.length) {
+      checked.clear();
+    } else {
+      checked
+        ..clear()
+        ..addAll(messages.map((m) => m.id));
+    }
+    notify();
+  }
+
+  // --- the reader --------------------------------------------------------------------------
+  /// o / Enter: opens [id] (default: the cursor's message) and marks it read.
+  Future<void> open([String? id, bool member = false]) async {
+    final a = account;
+    final target = id ?? current?.id;
+    if (a == null || target == null) return;
+    if (!member) {
+      final at = messages.indexWhere((m) => m.id == target);
+      if (at >= 0) cursor = at;
+    }
+    final generation = ++_readerGeneration;
+    final previous = reader;
+    final state = ReaderState(target);
+    if (member && previous != null) state.conversation = previous.conversation;
+    reader = state;
+    notify();
+    try {
+      final view = await api.readerOpen(a.id, target, requestId: api.requestId('reader'));
+      if (generation != _readerGeneration) return;
+      state
+        ..view = view
+        ..loading = false;
+      notify();
+      final summary = state.summary ?? messages.where((m) => m.id == target).firstOrNull;
+      if (summary != null && summary.unread) unawaited(act(MailOperation.read, ids: [target], quiet: true));
+      await _conversation(state, summary, member: member, generation: generation);
+    } on RpcError catch (e) {
+      if (generation != _readerGeneration) return;
+      state
+        ..loading = false
+        ..error = e.message;
+      notify();
+    }
+  }
+
+  Future<void> _conversation(ReaderState state, Summary? summary, {required bool member, required int generation}) async {
+    if (summary == null) return;
+    final info = provider;
+    Map<String, Object?>? thread;
+    if (info.can('threads') || info.can('conversations')) {
+      final listed = messages.where((m) => m.id == state.id).firstOrNull ?? summary;
+      if (listed.threadMembers.length >= 2) thread = listed.thread;
+    } else {
+      thread = localThread(summary, messages);
+    }
+    if (thread == null) {
+      if (!member) state.conversation = const {};
+      notify();
+      return;
+    }
+    try {
+      final result = await api.accountConversation(
+        operation: 'seed',
+        thread: thread,
+        summaries: const {},
+        selectedId: state.id,
+        summary: summary.raw,
+        messages: [for (final m in messages) m.raw, summary.raw],
+        mailboxKey: mailbox,
+        searching: query.isNotEmpty,
+        mailboxes: [for (final key in standardMailboxes) {'key': key, 'label': key}],
+      );
+      if (generation != _readerGeneration) return;
+      state.conversation = result;
+      notify();
+    } on RpcError {
+      // no rail
+    }
+  }
+
+  /// u / Left: back to the list.
+  void closeReader() {
+    _readerGeneration++;
+    reader = null;
+    notify();
+  }
+
+  /// n / p: the next (older) or previous (newer) message of the conversation rail.
+  Future<void> openMember({required bool next}) async {
+    final r = reader;
+    if (r == null || !r.showsRail) return;
+    final target = asText(r.navigation(r.id)[next ? 'next' : 'previous']);
+    if (target.isEmpty) return;
+    await open(target, true);
+  }
+
+  /// "Load images": fetches the blocked pictures through the backend and renders again.
+  Future<void> loadImages() async {
+    final a = account;
+    final r = reader;
+    if (a == null || r == null || r.imagesLoaded || r.imagesLoading) return;
+    final generation = _readerGeneration;
+    r.imagesLoading = true;
+    notify();
+    final data = <String, String>{};
+    for (final url in r.remoteImageSources.take(40)) {
+      try {
+        final uri = await api.publicImage(url);
+        if (uri.isNotEmpty) data[url] = uri;
+      } on RpcError {
+        // that one stays blocked
+      }
+      if (generation != _readerGeneration) return;
+    }
+    try {
+      final rendered = await api.readerRender(a.id, r.id, readerKey: asText(r.view['readerKey']), allowRemoteImages: true, remoteImageData: data);
+      if (generation != _readerGeneration) return;
+      r.view = {...r.view, 'nativeRender': rendered['nativeRender']};
+      r.imagesLoaded = true;
+      if (data.length < r.remoteImageSources.length) tell('images_partly', [data.length, r.remoteImageSources.length]);
+    } on RpcError catch (e) {
+      if (generation == _readerGeneration) tell('images_failed', [e.message], true);
+    } finally {
+      r.imagesLoading = false;
+      notify();
+    }
+  }
+
+  // --- actions ------------------------------------------------------------------------------
+  /// The ids an action takes: the checked rows, else the open message, else the cursor's row.
+  List<String> targets() {
+    if (checked.isNotEmpty) return checked.toList();
+    final open = reader?.id;
+    if (open != null) return [open];
+    final c = current;
+    return c == null ? const [] : [c.id];
+  }
+
+  bool canDo(MailOperation op) => switch (op) {
+        MailOperation.archive => provider.can('archive') && mailbox != 'archive',
+        MailOperation.star || MailOperation.unstar => provider.can('star'),
+        MailOperation.spam => provider.can('spam') && mailbox != 'spam',
+        MailOperation.trash => mailbox != 'trash',
+        _ => true,
+      };
+
+  /// e, d, s, Shift+I, Shift+U: runs [op] with an optimistic display; reverts on failure.
+  Future<bool> act(MailOperation op, {List<String>? ids, bool quiet = false}) async {
+    final a = account;
+    final targetIds = ids ?? targets();
+    if (a == null || targetIds.isEmpty) return false;
+    if (!canDo(op)) {
+      if (!quiet) tell('action_unavailable', [op.name]);
+      return false;
+    }
+    final before = List<Summary>.of(messages);
+    final beforeCursor = cursor;
+    final removes = op == MailOperation.archive || op == MailOperation.trash || op == MailOperation.spam ||
+        (mailbox == 'unread' && op == MailOperation.read && !quiet) || (mailbox == 'starred' && op == MailOperation.unstar);
+    final readerWasOpen = reader != null && targetIds.contains(reader!.id);
+    if (removes) {
+      final firstIndex = messages.indexWhere((m) => targetIds.contains(m.id));
+      messages = [for (final m in messages) if (!targetIds.contains(m.id)) m];
+      checked.removeAll(targetIds);
+      cursor = messages.isEmpty ? 0 : (firstIndex < 0 ? cursor : firstIndex).clamp(0, messages.length - 1);
+      if (readerWasOpen) {
+        // The reader moves on to the next message, as the list cursor does.
+        if (messages.isEmpty) {
+          closeReader();
+        } else {
+          unawaited(open(messages[cursor].id));
+        }
+      }
+    } else {
+      messages = [
+        for (final m in messages)
+          if (targetIds.contains(m.id))
+            m.withFlags(
+              unread: op == MailOperation.read ? false : (op == MailOperation.unread ? true : null),
+              starred: op == MailOperation.star ? true : (op == MailOperation.unstar ? false : null),
+            )
+          else
+            m,
+      ];
+      final r = reader;
+      final s = r?.summary;
+      if (r != null && s != null && targetIds.contains(r.id)) {
+        r.view = {
+          ...r.view,
+          'nativeSummary': s.withFlags(
+            unread: op == MailOperation.read ? false : (op == MailOperation.unread ? true : null),
+            starred: op == MailOperation.star ? true : (op == MailOperation.unstar ? false : null),
+          ).raw,
+        };
+      }
+    }
+    if (op == MailOperation.read || op == MailOperation.unread) _adjustUnread(a.id, before, targetIds, op);
+    notify();
+    try {
+      final result = await api.mailAct(a.id, op, targetIds);
+      final failed = [for (final id in asList(result['failedIds'])) asText(id)];
+      if (failed.isNotEmpty) {
+        _revert(before, beforeCursor, failed);
+        tell('action_partly_failed', [failed.length]);
+      } else if (!quiet && removes) {
+        tell('done_${op.name}', [targetIds.length]);
+      }
+      return failed.isEmpty;
+    } on RpcError catch (e) {
+      _revert(before, beforeCursor, targetIds);
+      if (!quiet || e.message != 'mail_mailbox_unavailable') tell('action_failed', [e.message], true);
+      return false;
+    }
+  }
+
+  void _adjustUnread(String accountId, List<Summary> before, List<String> ids, MailOperation op) {
+    if (mailbox != 'inbox' && mailbox != 'unread') return;
+    var delta = 0;
+    for (final m in before) {
+      if (!ids.contains(m.id)) continue;
+      if (op == MailOperation.read && m.unread) delta--;
+      if (op == MailOperation.unread && !m.unread) delta++;
+    }
+    if (delta != 0 && unread.containsKey(accountId)) unread[accountId] = (unread[accountId]! + delta).clamp(0, 1 << 30);
+  }
+
+  void _revert(List<Summary> before, int beforeCursor, List<String> ids) {
+    final restored = {for (final m in before) if (ids.contains(m.id)) m.id: m};
+    final present = {for (final m in messages) m.id};
+    messages = [
+      for (final m in before)
+        if (restored.containsKey(m.id)) restored[m.id]! else if (present.contains(m.id)) messages.firstWhere((x) => x.id == m.id),
+    ];
+    cursor = beforeCursor.clamp(0, messages.isEmpty ? 0 : messages.length - 1);
+    notify();
+  }
+
+  /// s: stars or unstars the target (by the cursor's state).
+  Future<void> toggleStar() async {
+    final ids = targets();
+    if (ids.isEmpty) return;
+    final first = messages.where((m) => m.id == ids.first).firstOrNull ?? reader?.summary;
+    await act(first != null && first.starred ? MailOperation.unstar : MailOperation.star, ids: ids);
+  }
+
+  /// v on IMAP: the folders a message can move to.
+  Future<List<String>> moveTargets() async {
+    final a = account;
+    if (a == null || a.provider != 'imap') return const [];
+    final result = await api.imapFolders(a.id);
+    final names = <String>[];
+    for (final f in asList(result['folders'])) {
+      final m = asMap(f);
+      final name = asText(m['id']).isNotEmpty ? asText(m['id']) : asText(m['name']);
+      if (name.isNotEmpty && name.toUpperCase() != 'INBOX' && m['selectable'] != false) names.add(name);
+    }
+    return names;
+  }
+
+  bool get canMove => account?.provider == 'imap' && provider.can('move') && mailbox == 'inbox';
+
+  /// Moves the targets out of the inbox into [folder] (IMAP).
+  Future<void> moveTo(String folder) async {
+    final a = account;
+    final ids = targets();
+    if (a == null || ids.isEmpty || !canMove) return;
+    final before = List<Summary>.of(messages);
+    final beforeCursor = cursor;
+    messages = [for (final m in messages) if (!ids.contains(m.id)) m];
+    checked.removeAll(ids);
+    cursor = cursor.clamp(0, messages.isEmpty ? 0 : messages.length - 1);
+    if (reader != null && ids.contains(reader!.id)) closeReader();
+    notify();
+    try {
+      await api.imapMove(a.id, ids, folder);
+      tell('done_move', [ids.length, folder]);
+    } on RpcError catch (e) {
+      _revert(before, beforeCursor, ids);
+      tell('action_failed', [e.message], true);
+    }
+  }
+
+  // --- composing ----------------------------------------------------------------------------
+  Draft newDraft() => Draft(accountId: activeId);
+
+  /// r / a / f: a draft answering (or forwarding) the open message (or the cursor's).
+  Future<Draft?> replyDraft(DraftKind kind) async {
+    final a = account;
+    if (a == null) return null;
+    var r = reader;
+    if (r == null || r.loading) {
+      if (current == null) return null;
+      await open(current!.id);
+      r = reader;
+    }
+    final summary = r?.summary;
+    if (r == null || summary == null) return null;
+    final text = r.plainText;
+    final own = a.email.toLowerCase();
+    if (kind == DraftKind.forward) {
+      final header = [
+        '---------- Forwarded message ----------',
+        'From: ${summary.from.address}',
+        'Date: ${summary.fullTime}',
+        'Subject: ${summary.subject}',
+        if (summary.to.isNotEmpty) 'To: ${summary.to.map((p) => p.address).join(', ')}',
+      ].join('\n');
+      final subject = RegExp(r'^\s*(fwd?|wg)\s*:', caseSensitive: false).hasMatch(summary.subject) ? summary.subject : 'Fwd: ${summary.subject}';
+      return Draft(accountId: a.id, subject: subject, body: '\n\n$header\n\n$text', kind: kind);
+    }
+    final composed = await api.messageComposeText(summary: summary.raw, body: text);
+    final replyTo = summary.replyTo.email.isNotEmpty ? summary.replyTo : summary.from;
+    final to = <String>[];
+    final cc = <String>[];
+    final seen = <String>{own};
+    void add(List<String> into, Person p) {
+      if (p.email.isEmpty || seen.contains(p.email.toLowerCase())) return;
+      seen.add(p.email.toLowerCase());
+      into.add(p.address);
+    }
+
+    if (summary.isSent) {
+      for (final p in summary.to) {
+        add(to, p);
+      }
+    } else {
+      add(to, replyTo);
+    }
+    if (kind == DraftKind.replyAll) {
+      for (final p in [...summary.to, ...summary.cc]) {
+        add(cc, p);
+      }
+    }
+    final refs = summary.messageId;
+    return Draft(
+      accountId: a.id,
+      to: to.join(', '),
+      cc: cc.join(', '),
+      subject: asText(composed['replySubject']).isNotEmpty ? asText(composed['replySubject']) : 'Re: ${summary.subject}',
+      body: asText(composed['body']),
+      inReplyTo: summary.messageId,
+      references: refs,
+      threadId: summary.threadId,
+      kind: kind,
+    );
+  }
+
+  /// The first address of [draft] that is not one, or null.
+  static String? badAddress(Draft draft) {
+    for (final field in [draft.to, draft.cc, draft.bcc]) {
+      for (final entry in splitAddresses(field)) {
+        if (!validEmail(bareAddress(entry))) return entry;
+      }
+    }
+    return null;
+  }
+
+  /// Ctrl+Enter: composes the MIME and queues it in the outbox; it leaves after
+  /// [undoSeconds] unless Alt+Z takes it back. Throws [SendProblem].
+  Future<String> send(Draft draft) async {
+    final a = accounts.where((x) => x.id == draft.accountId).firstOrNull ?? account;
+    if (a == null) throw SendProblem('no_account');
+    if (!draft.hasRecipients) throw SendProblem('no_recipients');
+    final bad = badAddress(draft);
+    if (bad != null) throw SendProblem('bad_address', bad);
+    final Map<String, dynamic> payload;
+    try {
+      payload = await api.messageCompose({
+        'from': a.email,
+        'fromName': a.senderName,
+        'accountAddress': a.email,
+        'to': draft.to.trim(),
+        'cc': draft.cc.trim(),
+        'bcc': draft.bcc.trim(),
+        'replyTo': '',
+        'signature': '',
+        'signatureHtml': '',
+        'subject': draft.subject,
+        'body': draft.body,
+        'attachments': const [],
+        'threadId': draft.threadId,
+        'inReplyTo': draft.inReplyTo,
+        'references': draft.references,
+        'draftId': '',
+      });
+    } on RpcError catch (e) {
+      throw SendProblem('compose_failed', e.message);
+    }
+    final sendId = 'maprisma-send-${DateTime.now().microsecondsSinceEpoch}';
+    try {
+      final result = await api.outboxEnqueue(
+        a.id,
+        a.provider,
+        {'raw': payload['raw'], if (draft.threadId.isNotEmpty) 'threadId': draft.threadId},
+        sendId: sendId,
+        delaySeconds: undoSeconds,
+      );
+      _applyOutbox(asMap(result['snapshot']));
+    } on RpcError catch (e) {
+      throw SendProblem('queue_failed', e.message);
+    }
+    _lastSend = _LastSend(sendId, a.id, draft.copy());
+    tell(undoSeconds > 0 ? 'send_queued' : 'send_now', [undoSeconds]);
+    return sendId;
+  }
+
+  /// Alt+Z: takes the last send back while it still waits; returns its draft, or null.
+  Future<Draft?> undoSend() async {
+    final last = _lastSend;
+    if (last == null || undoable == null) {
+      tell('undo_too_late');
+      return null;
+    }
+    try {
+      final result = await api.outboxUndo(last.accountId, sendId: last.sendId);
+      _applyOutbox(asMap(result['snapshot']));
+      _lastSend = null;
+      tell('send_undone');
+      return last.draft;
+    } on RpcError {
+      tell('undo_too_late');
+      return null;
+    }
+  }
+
+  /// Sends what waits now (the window is closing).
+  Future<void> flushOutbox() async {
+    for (final id in outbox.keys.toList()) {
+      if (!(outbox[id]?.any((e) => e.queued) ?? false)) continue;
+      try {
+        _applyOutbox(await api.outboxFlush(id));
+      } on RpcError {
+        // it goes when it is due
+      }
+    }
+  }
+
+  void _applyOutbox(Map<String, dynamic> snapshot) {
+    final id = asText(snapshot['accountId']);
+    if (id.isEmpty) return;
+    final previous = {for (final e in outbox[id] ?? const <OutboxEntry>[]) e.id: e.state};
+    final entries = [for (final e in asList(snapshot['entries'])) OutboxEntry(asMap(e))];
+    outbox[id] = entries;
+    for (final e in entries) {
+      final was = previous[e.id];
+      if (was == e.state || was == null && !e.sent && !e.failed) continue;
+      if (e.sent && was != null) {
+        tell('sent');
+        if (id == activeId && mailbox == 'sent') unawaited(load(quiet: true));
+      } else if (e.failed && was != null) {
+        tell('send_failed', [e.error], true);
+      }
+    }
+    notify();
+  }
+
+  // --- notifications ------------------------------------------------------------------------
+  void _onNotification(RpcNotification n) {
+    switch (n.method) {
+      case 'mail.updated':
+        _applyCheck(n.map);
+        final id = asText(n.map['accountId']);
+        if (id == activeId && query.isEmpty && (mailbox == 'inbox' || mailbox == 'unread')) {
+          _quietReload?.cancel();
+          _quietReload = Timer(const Duration(milliseconds: 300), () => unawaited(load(quiet: true)));
+        }
+      case 'accounts.changed':
+        unawaited(reloadAccounts().catchError((_) {}));
+      case 'outbox.changed':
+        _applyOutbox(n.map);
+    }
+  }
+
+  void _applyCheck(Map<String, dynamic> snapshot) {
+    final id = asText(snapshot['accountId']);
+    if (id.isEmpty) return;
+    final error = asText(snapshot['error']);
+    if (error.isNotEmpty) {
+      checkErrors[id] = error;
+    } else {
+      checkErrors.remove(id);
+      final count = snapshot['estimate'] ?? snapshot['count'];
+      if (count is int && (snapshot['checkedAt'] is! int || (snapshot['checkedAt'] as int) > 0)) unread[id] = count;
+    }
+    notify();
+  }
+
+  /// Unread in all accounts (the window title, later the bar icon).
+  int get totalUnread => unread.values.fold(0, (a, b) => a + b);
+
+  @override
+  void dispose() {
+    _quietReload?.cancel();
+    for (final s in _subscriptions) {
+      unawaited(s.cancel());
+    }
+    super.dispose();
+  }
+}
+
+final class SendProblem implements Exception {
+  SendProblem(this.code, [this.detail = '']);
+  final String code, detail;
+  @override
+  String toString() => 'SendProblem($code${detail.isEmpty ? '' : ', $detail'})';
+}

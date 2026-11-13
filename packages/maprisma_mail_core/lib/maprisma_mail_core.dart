@@ -1,0 +1,19 @@
+/// Maprisma Mail's core: omamail backend supervision, its JSON-RPC client, typed calls and the
+/// mail orchestration, plus the family's shared parts (desktop look, settings, languages,
+/// screenshots). Pure Dart: no Flutter.
+library;
+
+export 'src/accounts.dart';
+export 'src/api.dart';
+export 'src/backend/supervisor.dart';
+export 'src/controller.dart';
+export 'src/desktop_look.dart';
+export 'src/i18n.dart';
+export 'src/models.dart';
+export 'src/notifier.dart';
+export 'src/paths.dart';
+export 'src/rpc/client.dart';
+export 'src/rpc/wire.dart';
+export 'src/screenshot.dart';
+export 'src/settings.dart';
+export 'src/threads.dart';

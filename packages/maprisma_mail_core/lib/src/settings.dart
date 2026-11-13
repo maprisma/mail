@@ -1,0 +1,67 @@
+/// Maprisma Mail's own settings (`~/.config/maprisma-mail/settings.json`): written atomically,
+/// unknown keys kept, broken values fall back to their defaults.
+library;
+
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+
+const settingDefaults = <String, Object?>{
+  'language': 'auto',
+  'corners': 'desktop',
+  'screenshot_key': true,
+  'reader_mode': 'reading',
+  'undo_seconds': 10,
+  'check_seconds': 120,
+};
+
+final class SettingsStore {
+  SettingsStore(this.file);
+  final String file;
+
+  /// All settings, defaults filled in for missing or broken values.
+  Map<String, dynamic> read() {
+    final raw = _raw();
+    final out = <String, dynamic>{...raw};
+    settingDefaults.forEach((key, fallback) {
+      final v = raw[key];
+      out[key] = valid(key, v) ? v : fallback;
+    });
+    if (out['corners'] == 'windows') out['corners'] = 'desktop';
+    return out;
+  }
+
+  static bool valid(String key, Object? v) => switch (key) {
+        'language' => v is String && const {'auto', 'en', 'de', 'fr', 'es', 'it', 'pt', 'nl', 'pl'}.contains(v),
+        'corners' => v is String && const {'desktop', 'windows', 'slight', 'rounded', 'square'}.contains(v),
+        'screenshot_key' => v is bool,
+        'reader_mode' => v is String && const {'reading', 'original', 'plain'}.contains(v),
+        'undo_seconds' => v is int && v >= 0 && v <= 60,
+        'check_seconds' => v is int && v >= 30 && v <= 3600,
+        'window_size' => v is List && v.length == 2 && v.every((x) => x is int && x > 0 && x <= 20000),
+        _ => true,
+      };
+
+  Map<String, dynamic> _raw() {
+    try {
+      final f = File(file);
+      if (!f.existsSync() || f.lengthSync() > 256 * 1024) return {};
+      final v = jsonDecode(f.readAsStringSync());
+      return v is Map ? Map<String, dynamic>.from(v) : {};
+    } on Object {
+      return {};
+    }
+  }
+
+  /// Sets [key] (refusing a value that is not valid for it) and writes the file.
+  void set(String key, Object? value) {
+    if (!valid(key, value)) throw ArgumentError.value(value, key);
+    final next = {..._raw(), key: value};
+    final dir = Directory(p.dirname(file));
+    if (!dir.existsSync()) dir.createSync(recursive: true);
+    final tmp = File('$file.tmp.$pid');
+    tmp.writeAsStringSync('${const JsonEncoder.withIndent('  ').convert(next)}\n', flush: true);
+    tmp.renameSync(file);
+  }
+}
