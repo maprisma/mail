@@ -1,0 +1,282 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:maprisma_mail_core/maprisma_mail_core.dart';
+
+import 'esc_close.dart';
+import 'home.dart';
+import 'services.dart';
+import 'theme.dart';
+import 'window.dart';
+import 'window_size.dart';
+
+/// The whole window, dialogs included, for F12's picture (MaterialApp.builder).
+final windowShot = GlobalKey(debugLabel: 'window');
+
+/// Maprisma Mail's window in the desktop's colours and corners (re-read while it runs), with
+/// the family's Esc, F12, Language, Corners and remembered size.
+class MailApp extends StatefulWidget {
+  const MailApp({super.key, required this.services, this.look = const {}, this.relook = const Duration(seconds: 5), this.screenshots});
+  final MailServices services;
+  final Map<String, dynamic> look;
+
+  /// How often the look is read again; null: only on focus and a light/dark change.
+  final Duration? relook;
+
+  /// Where F12 saves its pictures (tests); null: ~/Pictures/Maprisma Mail.
+  final String? screenshots;
+  @override
+  State<MailApp> createState() => MailAppState();
+}
+
+class MailAppState extends State<MailApp> with WidgetsBindingObserver {
+  late Map<String, dynamic> settings = widget.services.settings.read();
+  late Map<String, dynamic> look = widget.look;
+  late final MailListenable listenable = MailListenable(widget.services.mail);
+  final _navigator = GlobalKey<NavigatorState>();
+  final _messenger = GlobalKey<ScaffoldMessengerState>();
+  final home = GlobalKey<MailHomeState>();
+  Timer? _relook, _lookCooling;
+  String _title = '';
+  bool _busy = false;
+
+  /// Esc that nothing took (rule 5a): leave a field, then Back (help, composer, settings,
+  /// reader), then hide the window as `--toggle` does.
+  late final esc = EscFallback(
+    onClose: () => unawaited(AppWindow.hide()),
+    sidePage: () => home.currentState?.hasSidePage ?? false,
+    onBack: () => home.currentState?.back(),
+  );
+
+  late final _windowSize = WindowSizeKeeper(
+    saved: parseWindowSize(settings['window_size']),
+    geometry: AppWindow.geometry,
+    save: (w, h) async => widget.services.settings.set('window_size', [w, h]),
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    configureLanguage(settings['language'] as String?);
+    WidgetsBinding.instance.addObserver(this);
+    esc.attach();
+    HardwareKeyboard.instance.addHandler(_f12);
+    listenable.addListener(_mailChanged);
+    if (widget.relook case final every?) _relook = Timer.periodic(every, (_) => _reloadLook());
+    _titlebar();
+    _mailChanged();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    esc.detach();
+    HardwareKeyboard.instance.removeHandler(_f12);
+    listenable.removeListener(_mailChanged);
+    listenable.dispose();
+    _windowSize.dispose();
+    _relook?.cancel();
+    _lookCooling?.cancel();
+    super.dispose();
+  }
+
+  /// The title shows the unread count; the runner hides instead of quitting while mail waits.
+  void _mailChanged() {
+    final mail = widget.services.mail;
+    final count = mail.totalUnread;
+    final title = count > 0 ? '${tr('Maprisma Mail')} ($count)' : tr('Maprisma Mail');
+    if (title != _title) {
+      _title = title;
+      unawaited(AppWindow.title(title));
+    }
+    if (mail.sending != _busy) {
+      _busy = mail.sending;
+      unawaited(AppWindow.busy(_busy));
+    }
+  }
+
+  @override
+  void didChangeMetrics() => _windowSize.resized();
+
+  @override
+  void didChangePlatformBrightness() => _reloadLook();
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed && _lookCooling?.isActive != true) _reloadLook();
+  }
+
+  Future<void> _reloadLook() async {
+    _lookCooling?.cancel();
+    _lookCooling = Timer(const Duration(seconds: 2), () {});
+    try {
+      final fresh = await widget.services.readLook();
+      if (!mounted || jsonEncode(fresh) == jsonEncode(look)) return;
+      setState(() => look = fresh);
+      _titlebar();
+    } on Object {
+      // the old look stays
+    }
+  }
+
+  void _titlebar() {
+    final platform = WidgetsBinding.instance.platformDispatcher.platformBrightness;
+    AppWindow.titlebar(appTheme(platform, look['colors'] as Map? ?? {}, 12).brightness == Brightness.dark);
+  }
+
+  /// Settings › Language, Corners, F12 and the rest: saved, then shown at once.
+  void setSetting(String key, Object? value) {
+    try {
+      widget.services.settings.set(key, value);
+    } on Object {
+      _toast(tr('Could not save the setting.'));
+      return;
+    }
+    setState(() {
+      settings = widget.services.settings.read();
+      if (key == 'language') configureLanguage(settings['language'] as String?);
+      final mail = widget.services.mail;
+      mail.undoSeconds = settings['undo_seconds'] as int;
+      mail.checkSeconds = settings['check_seconds'] as int;
+    });
+    _title = '';
+    _mailChanged();
+  }
+
+  // --- F12 ----------------------------------------------------------------------------------
+  bool _shooting = false;
+
+  bool _f12(KeyEvent event) {
+    if (event is! KeyDownEvent || event.logicalKey != LogicalKeyboardKey.f12) return false;
+    final keys = HardwareKeyboard.instance;
+    if (keys.isControlPressed || keys.isShiftPressed || keys.isAltPressed || keys.isMetaPressed) return false;
+    if (settings['screenshot_key'] == false) return false;
+    unawaited(takeScreenshot());
+    return true;
+  }
+
+  void _toast(String text) => _messenger.currentState?.showSnackBar(SnackBar(content: Text(text)));
+
+  static String _why(Object error) => switch (error) {
+        FileSystemException(:final osError?) => osError.message,
+        FileSystemException(:final message) => message,
+        _ => '$error',
+      };
+
+  Future<void> takeScreenshot() async {
+    if (_shooting) return;
+    _shooting = true;
+    String path;
+    try {
+      final boundary = windowShot.currentContext?.findRenderObject();
+      if (boundary is! RenderRepaintBoundary || !boundary.hasSize || boundary.size.isEmpty) throw StateError(tr('The window drew nothing.'));
+      final image = await boundary.toImage(pixelRatio: View.of(context).devicePixelRatio);
+      final ByteData? png;
+      try {
+        png = await image.toByteData(format: ui.ImageByteFormat.png);
+      } finally {
+        image.dispose();
+      }
+      if (png == null) throw StateError(tr('The window drew nothing.'));
+      path = saveScreenshot(widget.screenshots ?? screenshotFolder(), png.buffer.asUint8List());
+    } on Object catch (e) {
+      _shooting = false;
+      if (mounted) _toast(trf('The screenshot could not be saved: {0}', [_why(e)]));
+      return;
+    }
+    try {
+      final where = _navigator.currentContext;
+      if (where != null && where.mounted) {
+        final note = await showDialog<String>(context: where, builder: (_) => ScreenshotNoteDialog(path: path));
+        try {
+          saveScreenshotNote(path, note ?? '');
+        } on Object catch (e) {
+          if (mounted) _toast(trf('The note could not be saved: {0}', [_why(e)]));
+        }
+      }
+    } finally {
+      _shooting = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final radius = cornerRadius(settings['corners'] as String? ?? 'desktop', look['rounding'] as int?);
+    return MaterialApp(
+      title: tr('Maprisma Mail'),
+      navigatorKey: _navigator,
+      scaffoldMessengerKey: _messenger,
+      navigatorObservers: [esc],
+      builder: (context, child) => RepaintBoundary(key: windowShot, child: esc.wrap(child!)),
+      locale: Locale(currentLanguage),
+      supportedLocales: [for (final code in languageNames.keys) Locale(code)],
+      localizationsDelegates: GlobalMaterialLocalizations.delegates,
+      debugShowCheckedModeBanner: false,
+      theme: appTheme(MediaQuery.platformBrightnessOf(context), look['colors'] as Map? ?? {}, radius),
+      home: MailHome(
+        key: home,
+        services: widget.services,
+        listenable: listenable,
+        settings: settings,
+        onSetting: setSetting,
+      ),
+    );
+  }
+}
+
+/// "Screenshot saved": where, and a field for what is wrong (Done, Enter, Esc keep the text).
+class ScreenshotNoteDialog extends StatefulWidget {
+  const ScreenshotNoteDialog({super.key, required this.path});
+  final String path;
+  @override
+  State<ScreenshotNoteDialog> createState() => _ScreenshotNoteDialogState();
+}
+
+class _ScreenshotNoteDialogState extends State<ScreenshotNoteDialog> {
+  final _note = TextEditingController();
+
+  @override
+  void dispose() {
+    _note.dispose();
+    super.dispose();
+  }
+
+  void _done() => Navigator.pop(context, _note.text);
+
+  @override
+  Widget build(BuildContext context) => PopScope<String>(
+        canPop: false,
+        onPopInvokedWithResult: (didPop, _) {
+          if (!didPop) _done();
+        },
+        child: AlertDialog(
+          title: Text(tr('Screenshot saved')),
+          content: SizedBox(
+            width: 460,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectableText(trf('Saved as {0}', [homeShort(widget.path)])),
+                const SizedBox(height: 12),
+                TextField(
+                  key: const ValueKey('screenshot-note'),
+                  controller: _note,
+                  autofocus: true,
+                  maxLength: screenshotNoteLimit,
+                  decoration: InputDecoration(hintText: tr('What is wrong? (optional)'), counterText: ''),
+                  onSubmitted: (_) => _done(),
+                ),
+              ],
+            ),
+          ),
+          actions: [FilledButton(onPressed: _done, child: Text(tr('Done')))],
+        ),
+      );
+}

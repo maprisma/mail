@@ -1,0 +1,558 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:maprisma_mail_core/maprisma_mail_core.dart';
+
+import 'app_look.dart';
+import 'composer.dart';
+import 'help.dart';
+import 'labels.dart';
+import 'message_list.dart';
+import 'reader_view.dart';
+import 'services.dart';
+import 'settings_page.dart';
+import 'setup_page.dart';
+import 'sidebar.dart';
+
+/// The window's widths (omamail's DESIGN.md modes): wide shows sidebar, list and reader; medium
+/// folds the sidebar to an icon rail; compact puts mailbox tabs above the list and shows the
+/// list or the reader.
+enum LayoutMode { wide, medium, compact }
+
+LayoutMode layoutFor(double width) => width >= 1100 ? LayoutMode.wide : (width >= 720 ? LayoutMode.medium : LayoutMode.compact);
+
+enum SidePage { none, setup, settings }
+
+class MailHome extends StatefulWidget {
+  const MailHome({super.key, required this.services, required this.listenable, required this.settings, required this.onSetting, this.openUrl});
+  final MailServices services;
+  final MailListenable listenable;
+  final Map<String, dynamic> settings;
+  final void Function(String key, Object? value) onSetting;
+
+  /// Opens a link (tests record it); null: xdg-open.
+  final void Function(String url)? openUrl;
+  @override
+  State<MailHome> createState() => MailHomeState();
+}
+
+class MailHomeState extends State<MailHome> {
+  MailController get mail => widget.services.mail;
+  SidePage page = SidePage.none;
+  Draft? draft;
+  bool sidebarHidden = false;
+  /// A fresh key per draft: a new message never inherits the last one's fields.
+  var composer = GlobalKey<ComposerState>();
+  final search = TextEditingController();
+  final searchFocus = FocusNode();
+  final readerScroll = ScrollController();
+  int _noticeShown = 0;
+
+  ReaderMode get mode => ReaderMode.values.byName(widget.settings['reader_mode'] as String? ?? 'reading');
+
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_key);
+    widget.listenable.addListener(_changed);
+  }
+
+  @override
+  void dispose() {
+    HardwareKeyboard.instance.removeHandler(_key);
+    widget.listenable.removeListener(_changed);
+    search.dispose();
+    searchFocus.dispose();
+    readerScroll.dispose();
+    super.dispose();
+  }
+
+  void _changed() {
+    final n = mail.notice;
+    if (n != null && n.serial != _noticeShown && mounted) {
+      _noticeShown = n.serial;
+      final messenger = ScaffoldMessenger.maybeOf(context);
+      messenger?.hideCurrentSnackBar();
+      messenger?.showSnackBar(SnackBar(
+        key: ValueKey('notice-${n.code}'),
+        content: Text(noticeText(n)),
+        duration: Duration(seconds: n.code == 'send_queued' ? (mail.undoSeconds.clamp(2, 60)) : 4),
+        action: n.code == 'send_queued' ? SnackBarAction(label: tr('Undo'), onPressed: undoSend) : null,
+      ));
+    }
+  }
+
+  // --- Esc / Back --------------------------------------------------------------------------
+  /// Something above the list is open: Esc goes back to it first.
+  bool get hasSidePage => page != SidePage.none || draft != null || mail.reader != null || mail.query.isNotEmpty || mail.checked.isNotEmpty;
+
+  void back() {
+    if (draft != null) {
+      final state = composer.currentState;
+      if (state == null) {
+        closeComposer();
+      } else {
+        unawaited(state.close());
+      }
+    } else if (page != SidePage.none) {
+      if (page == SidePage.setup && mail.accounts.isEmpty) return;
+      setState(() => page = SidePage.none);
+    } else if (mail.reader != null) {
+      mail.closeReader();
+    } else if (mail.checked.isNotEmpty) {
+      mail.checked.clear();
+      mail.notify();
+    } else if (mail.query.isNotEmpty) {
+      search.clear();
+      unawaited(mail.search(''));
+    }
+  }
+
+  // --- actions -------------------------------------------------------------------------------
+  void openLink(String url) {
+    if (url.toLowerCase().startsWith('mailto:')) {
+      final to = Uri.decodeComponent(url.substring(7).split('?').first);
+      compose(Draft(accountId: mail.activeId, to: to));
+      return;
+    }
+    final open = widget.openUrl;
+    if (open != null) {
+      open(url);
+    } else {
+      Process.start('xdg-open', [url], mode: ProcessStartMode.detached).ignore();
+    }
+  }
+
+  void compose([Draft? d]) {
+    if (mail.account == null) return;
+    setState(() {
+      draft = d ?? mail.newDraft();
+      composer = GlobalKey<ComposerState>();
+      page = SidePage.none;
+    });
+  }
+
+  void closeComposer() => setState(() => draft = null);
+
+  Future<void> reply(DraftKind kind) async {
+    final d = await mail.replyDraft(kind);
+    if (d != null && mounted) compose(d);
+  }
+
+  Future<void> undoSend() async {
+    final back = await mail.undoSend();
+    if (back != null && mounted) compose(back);
+  }
+
+  Future<void> moveDialog() async {
+    if (!mail.canMove || mail.targets().isEmpty) return;
+    List<String> folders;
+    try {
+      folders = await mail.moveTargets();
+    } on RpcError catch (e) {
+      mail.tell('action_failed', [e.message], true);
+      return;
+    }
+    if (!mounted || folders.isEmpty) return;
+    final chosen = await showDialog<String>(
+      context: context,
+      builder: (context) => SimpleDialog(
+        key: const ValueKey('move-dialog'),
+        title: Text(tr('Move to')),
+        children: [for (final f in folders) SimpleDialogOption(key: ValueKey('move-$f'), onPressed: () => Navigator.pop(context, f), child: Text(f))],
+      ),
+    );
+    if (chosen != null) await mail.moveTo(chosen);
+  }
+
+  void openSettings() => setState(() {
+        page = SidePage.settings;
+      });
+
+  void openSetup() => setState(() => page = SidePage.setup);
+
+  void _scrollReader(double by) {
+    if (!readerScroll.hasClients) return;
+    readerScroll.animateTo((readerScroll.offset + by).clamp(0, readerScroll.position.maxScrollExtent), duration: const Duration(milliseconds: 120), curve: Curves.easeOut);
+  }
+
+  // --- keys ----------------------------------------------------------------------------------
+  static bool _inField() {
+    final context = FocusManager.instance.primaryFocus?.context;
+    if (context == null) return false;
+    return context.widget is EditableText || context.findAncestorStateOfType<EditableTextState>() != null;
+  }
+
+  /// The mail keys (docs/KEYS.md): bare keys only in the list and reader contexts (never while
+  /// typing, composing or on a side page); Alt+Z, F5, Ctrl+, everywhere on the main window.
+  bool _key(KeyEvent event) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) return false;
+    if (!mounted) return false;
+    final route = ModalRoute.of(context);
+    if (route != null && !route.isCurrent) return false; // a dialog has the keys
+    final keys = HardwareKeyboard.instance;
+    final ctrl = keys.isControlPressed, alt = keys.isAltPressed, shift = keys.isShiftPressed;
+    final key = event.logicalKey;
+    // Everywhere.
+    if (alt && !ctrl && key == LogicalKeyboardKey.keyZ) {
+      unawaited(undoSend());
+      return true;
+    }
+    if (key == LogicalKeyboardKey.f5 || (ctrl && !alt && key == LogicalKeyboardKey.keyR)) {
+      unawaited(mail.refresh());
+      return true;
+    }
+    if (ctrl && !alt && key == LogicalKeyboardKey.comma) {
+      openSettings();
+      return true;
+    }
+    if (page != SidePage.none || draft != null || mail.account == null) return false;
+    // Mailboxes and accounts by number (also from the search field).
+    final digit = _digit(key);
+    if (digit != null && ctrl && !alt && digit >= 1) {
+      unawaited(mail.selectMailboxAt(digit - 1));
+      return true;
+    }
+    if (digit != null && alt && !ctrl) {
+      unawaited(mail.selectAccountAt(digit == 0 ? 9 : digit - 1));
+      return true;
+    }
+    if (_inField()) return false;
+    final reading = mail.reader != null;
+    if (ctrl && !alt && key == LogicalKeyboardKey.keyA) {
+      mail.checkAll();
+      return true;
+    }
+    if (ctrl || alt || keys.isMetaPressed) return false;
+    final char = event.character;
+    if (char == '?') {
+      unawaited(showDialog<void>(context: context, builder: (_) => const KeysDialog()));
+      return true;
+    }
+    if (char == '/') {
+      searchFocus.requestFocus();
+      return true;
+    }
+    if (char == '[') {
+      setState(() => sidebarHidden = !sidebarHidden);
+      return true;
+    }
+    if (shift) {
+      if (key == LogicalKeyboardKey.keyI) {
+        unawaited(mail.act(MailOperation.read));
+      } else if (key == LogicalKeyboardKey.keyU) {
+        unawaited(mail.act(MailOperation.unread));
+      } else if (key == LogicalKeyboardKey.keyJ && reading) {
+        _scrollReader(120);
+      } else if (key == LogicalKeyboardKey.keyK && reading) {
+        _scrollReader(-120);
+      } else {
+        return false;
+      }
+      return true;
+    }
+    if (key == LogicalKeyboardKey.keyJ || key == LogicalKeyboardKey.arrowDown) {
+      unawaited(mail.moveCursor(1));
+    } else if (key == LogicalKeyboardKey.keyK || key == LogicalKeyboardKey.arrowUp) {
+      unawaited(mail.moveCursor(-1));
+    } else if (key == LogicalKeyboardKey.keyO || key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter || (!reading && key == LogicalKeyboardKey.arrowRight)) {
+      unawaited(mail.open());
+    } else if (reading && (key == LogicalKeyboardKey.keyU || key == LogicalKeyboardKey.arrowLeft)) {
+      mail.closeReader();
+    } else if (reading && key == LogicalKeyboardKey.keyN) {
+      unawaited(mail.openMember(next: true));
+    } else if (reading && key == LogicalKeyboardKey.keyP) {
+      unawaited(mail.openMember(next: false));
+    } else if (key == LogicalKeyboardKey.keyE) {
+      unawaited(mail.act(MailOperation.archive));
+    } else if (key == LogicalKeyboardKey.keyD) {
+      unawaited(mail.act(MailOperation.trash));
+    } else if (key == LogicalKeyboardKey.keyS) {
+      unawaited(mail.toggleStar());
+    } else if (key == LogicalKeyboardKey.keyV) {
+      unawaited(moveDialog());
+    } else if (key == LogicalKeyboardKey.keyX || key == LogicalKeyboardKey.space) {
+      mail.toggleCheck();
+    } else if (key == LogicalKeyboardKey.keyR) {
+      unawaited(reply(DraftKind.reply));
+    } else if (key == LogicalKeyboardKey.keyA) {
+      unawaited(reply(DraftKind.replyAll));
+    } else if (key == LogicalKeyboardKey.keyF) {
+      unawaited(reply(DraftKind.forward));
+    } else if (key == LogicalKeyboardKey.keyC) {
+      compose();
+    } else {
+      return false;
+    }
+    return true;
+  }
+
+  static int? _digit(LogicalKeyboardKey key) {
+    const digits = [
+      LogicalKeyboardKey.digit0, LogicalKeyboardKey.digit1, LogicalKeyboardKey.digit2, LogicalKeyboardKey.digit3, LogicalKeyboardKey.digit4,
+      LogicalKeyboardKey.digit5, LogicalKeyboardKey.digit6, LogicalKeyboardKey.digit7, LogicalKeyboardKey.digit8, LogicalKeyboardKey.digit9,
+    ];
+    final i = digits.indexOf(key);
+    return i < 0 ? null : i;
+  }
+
+  // --- layout --------------------------------------------------------------------------------
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(listenable: widget.listenable, builder: (context, _) => _build(context));
+
+  Widget _build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    if (!mail.started) {
+      return Scaffold(body: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [const CircularProgressIndicator(), const SizedBox(height: AppSpace.md), Text(tr('Starting the mail backend…'), style: text.bodyMedium)])));
+    }
+    if (mail.startError.isNotEmpty) {
+      return Scaffold(
+        body: EmptyState(icon: Icons.error_outline, title: tr('Maprisma Mail cannot start'), line: errorText(mail.startError), extra: SelectableText(mail.startError, style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant))),
+      );
+    }
+    final firstRun = mail.accounts.isEmpty;
+    if (firstRun || page == SidePage.setup) {
+      return Scaffold(
+        body: SetupPage(
+          key: const ValueKey('setup-page'),
+          setup: widget.services.setup,
+          openUrl: widget.openUrl,
+          onBack: firstRun ? null : () => setState(() => page = SidePage.none),
+          onAdded: (id) async {
+            setState(() => page = SidePage.none);
+            await mail.accountAdded(id);
+          },
+        ),
+      );
+    }
+    if (page == SidePage.settings) {
+      return Scaffold(
+        body: MailSettingsPage(
+          key: const ValueKey('settings-page'),
+          services: widget.services,
+          settings: widget.settings,
+          onSetting: widget.onSetting,
+          onAddAccount: openSetup,
+          onBack: () => setState(() => page = SidePage.none),
+          onRemoved: (id) => unawaited(mail.accountRemoved(id)),
+        ),
+      );
+    }
+    return LayoutBuilder(builder: (context, box) {
+      final layout = layoutFor(box.maxWidth);
+      final list = MessageList(
+        key: const ValueKey('list-pane'),
+        mail: mail,
+        onOpen: (i) {
+          mail.setCursor(i);
+          unawaited(mail.open(mail.messages[i].id));
+        },
+        onRetry: () => unawaited(mail.load()),
+      );
+      final content = _content(layout);
+      Widget body;
+      switch (layout) {
+        case LayoutMode.wide || LayoutMode.medium:
+          final rail = layout == LayoutMode.medium || sidebarHidden;
+          body = Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              MailSidebar(mail: mail, rail: rail, onMailbox: (k) => _mailbox(k), onAccount: (id) => unawaited(mail.selectAccount(id)), onAddAccount: openSetup, onSettings: openSettings),
+              SizedBox(width: layout == LayoutMode.wide ? 380 : 320, child: list),
+              VerticalDivider(width: 1, color: scheme.outlineVariant),
+              Expanded(child: content),
+            ],
+          );
+        case LayoutMode.compact:
+          body = Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (draft == null && mail.reader == null) MailboxTabs(mail: mail, onMailbox: _mailbox),
+              Expanded(child: draft != null || mail.reader != null ? content : list),
+            ],
+          );
+      }
+      return Scaffold(
+        body: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _header(layout),
+            Divider(height: 1, color: scheme.outlineVariant),
+            Expanded(child: body),
+            Divider(height: 1, color: scheme.outlineVariant),
+            _statusBar(layout),
+          ],
+        ),
+      );
+    });
+  }
+
+  void _mailbox(String key) {
+    search.clear();
+    unawaited(mail.selectMailbox(key));
+  }
+
+  Widget _content(LayoutMode layout) {
+    final d = draft;
+    if (d != null) {
+      return Composer(key: composer, mail: mail, draft: d, onClose: closeComposer, onSent: closeComposer);
+    }
+    final r = mail.reader;
+    if (r != null) {
+      return ReaderView(
+        key: const ValueKey('reader'),
+        mail: mail,
+        reader: r,
+        mode: mode,
+        onMode: (m) => widget.onSetting('reader_mode', m.name),
+        onLink: openLink,
+        onReply: (k) => unawaited(reply(k)),
+        onBack: mail.closeReader,
+        scroll: readerScroll,
+        showBack: layout == LayoutMode.compact,
+      );
+    }
+    return _blankSlate();
+  }
+
+  Widget _blankSlate() {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final hints = keyTable().where((k) => const {'j / k', 'o, Enter', 'e', 'd', 'x, Space', 'r / a / f', 'c'}.contains(k.$1));
+    return EmptyState(
+      key: const ValueKey('blank-slate'),
+      icon: Icons.mail_outline,
+      title: mail.query.isNotEmpty ? trf('Search: {0}', [mail.query]) : mailboxName(mail.mailbox),
+      line: mail.messages.isEmpty ? null : tr('Pick a message to read it'),
+      extra: Column(
+        children: [
+          for (final (k, what) in hints)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 2),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                SizedBox(width: 96, child: Text(k, textAlign: TextAlign.end, style: text.bodySmall?.copyWith(fontWeight: FontWeight.w600, color: scheme.primary))),
+                const SizedBox(width: AppSpace.md),
+                SizedBox(width: 220, child: Text(what, style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant))),
+              ]),
+            ),
+          const SizedBox(height: AppSpace.sm),
+          Text(tr('? shows every key'), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+        ],
+      ),
+    );
+  }
+
+  Widget _header(LayoutMode layout) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final account = mail.account;
+    final searchField = SizedBox(
+      height: 36,
+      child: TextField(
+        key: const ValueKey('search'),
+        controller: search,
+        focusNode: searchFocus,
+        textInputAction: TextInputAction.search,
+        decoration: InputDecoration(
+          prefixIcon: const Icon(Icons.search, size: 18),
+          hintText: tr('Search mail  /'),
+          contentPadding: const EdgeInsets.symmetric(vertical: AppSpace.sm),
+          suffixIcon: mail.query.isEmpty
+              ? null
+              : IconButton(
+                  tooltip: tr('Clear the search'),
+                  icon: const Icon(Icons.close, size: 16),
+                  onPressed: () {
+                    search.clear();
+                    unawaited(mail.search(''));
+                  },
+                ),
+        ),
+        onSubmitted: (q) {
+          unawaited(mail.search(q));
+          searchFocus.unfocus();
+        },
+      ),
+    );
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.sm, AppSpace.md, AppSpace.sm),
+      child: Row(
+        children: [
+          Icon(Icons.mail_outline, color: scheme.primary),
+          const SizedBox(width: AppSpace.sm),
+          if (layout != LayoutMode.compact) ...[
+            Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(tr('Maprisma Mail'), style: text.titleMedium),
+                if (account != null) Text(account.email, style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+              ],
+            ),
+            const SizedBox(width: AppSpace.xl),
+          ],
+          Expanded(child: Align(alignment: Alignment.center, child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 560), child: searchField))),
+          const SizedBox(width: AppSpace.md),
+          IconButton(key: const ValueKey('refresh'), tooltip: '${tr('Check for mail')} (F5)', onPressed: () => unawaited(mail.refresh()), icon: const Icon(Icons.refresh)),
+          if (layout == LayoutMode.compact)
+            IconButton(key: const ValueKey('compact-settings'), tooltip: tr('Settings'), onPressed: openSettings, icon: const Icon(Icons.settings_outlined)),
+          const SizedBox(width: AppSpace.xs),
+          FilledButton.icon(key: const ValueKey('compose'), onPressed: () => compose(), icon: const Icon(Icons.edit_outlined, size: 18), label: Text(tr('Compose'))),
+        ],
+      ),
+    );
+  }
+
+  Widget _statusBar(LayoutMode layout) {
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final account = mail.account;
+    final error = account == null ? null : mail.checkErrors[account.id];
+    final queued = mail.outbox.values.expand((e) => e).where((e) => e.queued || e.sending).length;
+    final left = [
+      if (account != null) account.title,
+      if (error != null) trf('Checking failed: {0}', [errorText(error)]),
+      if (queued > 0) trf('{0} waiting to be sent', [queued]),
+    ].join('  ·  ');
+    final hints = draft != null
+        ? [('Ctrl+Enter', tr('send')), ('Esc', tr('close'))]
+        : mail.reader != null
+            ? [('j/k', tr('next')), ('u', tr('list')), ('r', tr('reply')), ('e', tr('archive')), ('d', tr('trash')), ('?', tr('keys'))]
+            : [('j/k', tr('move')), ('o', tr('open')), ('e', tr('archive')), ('d', tr('trash')), ('x', tr('select')), ('c', tr('compose')), ('?', tr('keys'))];
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.xs),
+      child: Row(
+        children: [
+          if (layout != LayoutMode.compact)
+            IconButton(
+              key: const ValueKey('sidebar-toggle'),
+              tooltip: '${tr('Show or hide the sidebar')} ([)',
+              visualDensity: VisualDensity.compact,
+              iconSize: 16,
+              onPressed: () => setState(() => sidebarHidden = !sidebarHidden),
+              icon: const Icon(Icons.view_sidebar_outlined),
+            ),
+          Expanded(child: Text(left, key: const ValueKey('status-left'), maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodySmall?.copyWith(color: error != null ? scheme.error : scheme.onSurfaceVariant))),
+          if (layout != LayoutMode.compact)
+            Flexible(
+              child: Text.rich(
+                TextSpan(children: [
+                  for (final (k, what) in hints) ...[
+                    TextSpan(text: k, style: TextStyle(fontWeight: FontWeight.w600, color: scheme.onSurface)),
+                    TextSpan(text: ' $what   '),
+                  ],
+                ]),
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                textAlign: TextAlign.end,
+                style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
