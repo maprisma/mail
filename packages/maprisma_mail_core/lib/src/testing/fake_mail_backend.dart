@@ -45,17 +45,28 @@ final class FakeMailBackend implements RpcCaller {
 
   final DateTime now;
   Map<String, Object?> registry;
-  int _revision = 0;
+  int _revision = 0, _composed = 0;
 
   /// accountId → folder key (inbox, sent, archive, trash, …) → messages, newest first.
   final Map<String, Map<String, List<FakeMessage>>> folders;
   final secrets = <String, String>{};
   final calls = <String>[];
+  final callParams = <Map<String, Object?>>[];
   final outbox = <String, List<Map<String, dynamic>>>{};
   final sentRaw = <String>[];
 
   /// Methods that answer with this error code (a failing server).
   final failing = <String, String>{};
+
+  /// Methods that do their work but whose answer is lost (the caller sees a timeout), as many
+  /// times as the count says.
+  final losingReplies = <String, int>{};
+
+  /// Calls wait for this before answering (null: at once) — a slow server.
+  Completer<void>? gate;
+
+  /// Methods that fail with this code once, after the [gate] (a slow request that fails).
+  final throwAfterGate = <String, String>{};
 
   /// A password the fake IMAP/JMAP server accepts (others: mail_auth_failed).
   String acceptedSecret = 'app-password';
@@ -149,9 +160,26 @@ final class FakeMailBackend implements RpcCaller {
   @override
   Future<Object?> call(String method, [Map<String, Object?> params = const {}, Duration? timeout]) async {
     calls.add(method);
+    callParams.add(params);
     await Future<void>.delayed(Duration.zero);
     final fail = failing[method];
     if (fail != null) throw RpcError(-32000, fail, method);
+    final wait = gate;
+    if (wait != null) {
+      await wait.future;
+      final late = throwAfterGate.remove(method);
+      if (late != null) throw RpcError(-32000, late, method);
+    }
+    final result = _answer(method, params);
+    final lose = losingReplies[method] ?? 0;
+    if (lose > 0) {
+      losingReplies[method] = lose - 1;
+      throw RpcError(RpcError.timeout, 'rpc_timeout', method);
+    }
+    return result;
+  }
+
+  Object? _answer(String method, Map<String, Object?> params) {
     final accounts = [for (final a in registry['accounts'] as List) Map<String, dynamic>.from(a as Map)];
     switch (method) {
       case 'system.info':
@@ -298,15 +326,23 @@ final class FakeMailBackend implements RpcCaller {
         return {'body': '\n\nOn ${s['fullTime']}, ${asMap(s['from'])['display']} wrote:\n$quote', 'quote': quote, 'replySubject': 'Re: ${s['subject']}'};
       case 'message.compose':
         final f = asMap(params['fields']);
-        final text = 'From: ${f['fromName']} <${f['from']}>\r\nTo: ${f['to']}\r\nSubject: ${f['subject']}\r\n\r\n${f['body']}';
+        // A fresh Message-ID each time, as the real composer: the same text twice is two mails.
+        final text = 'From: ${f['fromName']} <${f['from']}>\r\nTo: ${f['to']}\r\nSubject: ${f['subject']}\r\nMessage-ID: <${++_composed}@fake.example>\r\n\r\n${f['body']}';
         return {'raw': base64Url.encode(utf8.encode(text)).replaceAll('=', ''), 'draftId': ''};
       case 'outbox.enqueue':
         final id = asText(params['accountId']);
         final entries = outbox.putIfAbsent(id, () => []);
+        Map<String, Object?> snap() => {'accountId': id, 'revision': _revision, 'entries': [for (final e in entries) {...e}..remove('payload')]};
+        final existing = entries.where((e) => e['id'] == params['sendId']).firstOrNull;
+        if (existing != null) {
+          // omamail's dedup: the same id with the same payload is the same send.
+          if (jsonEncode(existing['payload']) != jsonEncode(params['payload'])) throw RpcError(-32000, 'outbox_send_id_conflict', method);
+          return {'id': params['sendId'], 'duplicate': true, 'snapshot': snap()};
+        }
         entries.add({'id': params['sendId'], 'accountId': id, 'provider': params['provider'], 'payload': params['payload'], 'state': 'queued', 'dueAt': now.millisecondsSinceEpoch + 10000});
-        final snap = {'accountId': id, 'revision': ++_revision, 'entries': [for (final e in entries) {...e}..remove('payload')]};
-        _notes.add(RpcNotification('outbox.changed', snap));
-        return {'id': params['sendId'], 'snapshot': snap};
+        _revision++;
+        _notes.add(RpcNotification('outbox.changed', snap()));
+        return {'id': params['sendId'], 'snapshot': snap()};
       case 'outbox.undo':
         final id = asText(params['accountId']);
         final entry = (outbox[id] ?? []).lastWhere((e) => e['state'] == 'queued' && (params['sendId'] == null || e['id'] == params['sendId']),
@@ -319,7 +355,16 @@ final class FakeMailBackend implements RpcCaller {
         return {'accountId': asText(params['accountId']), 'entries': outbox[asText(params['accountId'])] ?? []};
       case 'outbox.snapshot':
         final id = asText(params['accountId']);
-        return {'accountId': id, 'revision': _revision, 'entries': outbox[id] ?? []};
+        final wanted = params['sendId'];
+        final payloads = params['includePayloads'] == true;
+        return {
+          'accountId': id,
+          'revision': _revision,
+          'entries': [
+            for (final e in outbox[id] ?? <Map<String, dynamic>>[])
+              if (wanted == null || e['id'] == wanted) payloads && e['state'] != 'sent' ? {...e} : ({...e}..remove('payload')),
+          ],
+        };
     }
     throw RpcError(-32601, 'Method not found', method);
   }

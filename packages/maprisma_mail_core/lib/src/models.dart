@@ -131,7 +131,13 @@ final class Draft {
     this.references = '',
     this.threadId = '',
     this.kind = DraftKind.fresh,
-  });
+    String? localId,
+  }) : localId = localId ?? 'draft-${DateTime.now().microsecondsSinceEpoch}-${_draftSerial++}';
+  static int _draftSerial = 0;
+
+  /// This message's identity while it is being written: a send that failed uncertainly is
+  /// retried under the same outbox id only for the same draft (never for another message).
+  final String localId;
   String accountId;
   String to, cc, bcc, subject, body, inReplyTo, references, threadId;
   final DraftKind kind;
@@ -139,7 +145,10 @@ final class Draft {
   bool get hasRecipients => '$to$cc$bcc'.trim().isNotEmpty;
   bool get isEmpty => '$to$cc$bcc$subject${body.trim()}'.isEmpty;
 
-  Draft copy() => Draft(accountId: accountId, to: to, cc: cc, bcc: bcc, subject: subject, body: body, inReplyTo: inReplyTo, references: references, threadId: threadId, kind: kind);
+  Draft copy() => Draft(accountId: accountId, to: to, cc: cc, bcc: bcc, subject: subject, body: body, inReplyTo: inReplyTo, references: references, threadId: threadId, kind: kind, localId: localId);
+
+  /// What the outgoing message is made of (two drafts with the same one compose the same mail).
+  String get fingerprint => [accountId, to.trim(), cc.trim(), bcc.trim(), subject, body, inReplyTo, references, threadId].join('\u0000');
 }
 
 enum DraftKind { fresh, reply, replyAll, forward }

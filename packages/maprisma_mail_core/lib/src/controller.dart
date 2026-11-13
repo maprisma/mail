@@ -49,6 +49,15 @@ final class ReaderState {
   Map<String, dynamic> navigation(String id) => asMap(asMap(conversation['navigation'])[id]);
 }
 
+final class _PendingSend {
+  _PendingSend(this.sendId, this.accountId, this.provider);
+  final String sendId, accountId, provider;
+
+  /// The MIME composed for each text tried under [sendId] (by fingerprint): the same text must
+  /// go with the same bytes, or the backend's dedup cannot recognise it.
+  final payloads = <String, Map<String, Object?>>{};
+}
+
 final class _LastSend {
   _LastSend(this.sendId, this.accountId, this.draft);
   final String sendId, accountId;
@@ -107,6 +116,10 @@ final class MailController extends Notifier {
   _LastSend? _lastSend;
 
   int _listGeneration = 0, _readerGeneration = 0;
+
+  /// Counts changes of the view (account, mailbox, search): an action's late answer only
+  /// touches the list it was started in.
+  int _view = 0;
   Timer? _quietReload;
 
   MailAccount? get account => accounts.where((a) => a.id == activeId).firstOrNull;
@@ -271,6 +284,7 @@ final class MailController extends Notifier {
     listError = '';
     _listGeneration++;
     _readerGeneration++;
+    _view++;
   }
 
   // --- the list ----------------------------------------------------------------------------
@@ -522,6 +536,7 @@ final class MailController extends Notifier {
     }
     final before = List<Summary>.of(messages);
     final beforeCursor = cursor;
+    final view = _view;
     final removes = op == MailOperation.archive || op == MailOperation.trash || op == MailOperation.spam ||
         (mailbox == 'unread' && op == MailOperation.read && !quiet) || (mailbox == 'starred' && op == MailOperation.unstar);
     final readerWasOpen = reader != null && targetIds.contains(reader!.id);
@@ -567,14 +582,14 @@ final class MailController extends Notifier {
       final result = await api.mailAct(a.id, op, targetIds);
       final failed = [for (final id in asList(result['failedIds'])) asText(id)];
       if (failed.isNotEmpty) {
-        _revert(before, beforeCursor, failed);
+        _revert(view, before, beforeCursor, failed);
         tell('action_partly_failed', [failed.length]);
       } else if (!quiet && removes) {
         tell('done_${op.name}', [targetIds.length]);
       }
       return failed.isEmpty;
     } on RpcError catch (e) {
-      _revert(before, beforeCursor, targetIds);
+      _revert(view, before, beforeCursor, targetIds);
       if (!quiet || e.message != 'mail_mailbox_unavailable') tell('action_failed', [e.message], true);
       return false;
     }
@@ -591,7 +606,12 @@ final class MailController extends Notifier {
     if (delta != 0 && unread.containsKey(accountId)) unread[accountId] = (unread[accountId]! + delta).clamp(0, 1 << 30);
   }
 
-  void _revert(List<Summary> before, int beforeCursor, List<String> ids) {
+  /// Puts the rows of a failed action back — only into the list it started in ([view]). After a
+  /// switch of account, mailbox or search the rows belong to another list (an IMAP id of one
+  /// account may name another message in the next): nothing is merged; that list loads fresh
+  /// from the server when it is shown again.
+  void _revert(int view, List<Summary> before, int beforeCursor, List<String> ids) {
+    if (view != _view) return;
     final restored = {for (final m in before) if (ids.contains(m.id)) m.id: m};
     final present = {for (final m in messages) m.id};
     messages = [
@@ -633,6 +653,7 @@ final class MailController extends Notifier {
     if (a == null || ids.isEmpty || !canMove) return;
     final before = List<Summary>.of(messages);
     final beforeCursor = cursor;
+    final view = _view;
     messages = [for (final m in messages) if (!ids.contains(m.id)) m];
     checked.removeAll(ids);
     cursor = cursor.clamp(0, messages.isEmpty ? 0 : messages.length - 1);
@@ -642,7 +663,7 @@ final class MailController extends Notifier {
       await api.imapMove(a.id, ids, folder);
       tell('done_move', [ids.length, folder]);
     } on RpcError catch (e) {
-      _revert(before, beforeCursor, ids);
+      _revert(view, before, beforeCursor, ids);
       tell('action_failed', [e.message], true);
     }
   }
@@ -724,51 +745,149 @@ final class MailController extends Notifier {
 
   /// Ctrl+Enter: composes the MIME and queues it in the outbox; it leaves after
   /// [undoSeconds] unless Alt+Z takes it back. Throws [SendProblem].
+  ///
+  /// No double delivery: when `outbox.enqueue` fails without a clear answer (a lost reply, a
+  /// timeout, a backend restart) the backend may still have queued the message. The send id
+  /// and the composed MIME are then kept for this draft ([Draft.localId]); the next Send first
+  /// asks `outbox.snapshot` for that id: found, the earlier attempt counts (or, when the text
+  /// changed meanwhile, is taken back while it still waits, else refused as already sent);
+  /// not found, the same id goes again (the backend's dedup answers a late duplicate, and a
+  /// changed text under the same id is refused as `outbox_send_id_conflict` instead of being
+  /// sent twice).
   Future<String> send(Draft draft) async {
     final a = accounts.where((x) => x.id == draft.accountId).firstOrNull ?? account;
     if (a == null) throw SendProblem('no_account');
     if (!draft.hasRecipients) throw SendProblem('no_recipients');
     final bad = badAddress(draft);
     if (bad != null) throw SendProblem('bad_address', bad);
-    final Map<String, dynamic> payload;
-    try {
-      payload = await api.messageCompose({
-        'from': a.email,
-        'fromName': a.senderName,
-        'accountAddress': a.email,
-        'to': draft.to.trim(),
-        'cc': draft.cc.trim(),
-        'bcc': draft.bcc.trim(),
-        'replyTo': '',
-        'signature': '',
-        'signatureHtml': '',
-        'subject': draft.subject,
-        'body': draft.body,
-        'attachments': const [],
-        'threadId': draft.threadId,
-        'inReplyTo': draft.inReplyTo,
-        'references': draft.references,
-        'draftId': '',
-      });
-    } on RpcError catch (e) {
-      throw SendProblem('compose_failed', e.message);
+    final fingerprint = '${a.id}\u0000${a.email}\u0000${a.senderName}\u0000${draft.fingerprint}';
+    var pending = _uncertain[draft.localId];
+    if (pending != null) {
+      final done = await _reconcile(pending, fingerprint, draft);
+      if (done != null) return done;
+      pending = _uncertain[draft.localId];
     }
-    final sendId = 'maprisma-send-${DateTime.now().microsecondsSinceEpoch}';
+    if (pending != null && pending.accountId != a.id) {
+      // Another account now: the old id does not protect it. The earlier attempt was not in its
+      // outbox when asked, so it never arrived there.
+      _uncertain.remove(draft.localId);
+      pending = null;
+    }
+    var payload = pending?.payloads[fingerprint];
+    if (payload == null) {
+      final Map<String, dynamic> composed;
+      try {
+        composed = await api.messageCompose({
+          'from': a.email,
+          'fromName': a.senderName,
+          'accountAddress': a.email,
+          'to': draft.to.trim(),
+          'cc': draft.cc.trim(),
+          'bcc': draft.bcc.trim(),
+          'replyTo': '',
+          'signature': '',
+          'signatureHtml': '',
+          'subject': draft.subject,
+          'body': draft.body,
+          'attachments': const [],
+          'threadId': draft.threadId,
+          'inReplyTo': draft.inReplyTo,
+          'references': draft.references,
+          'draftId': '',
+        });
+      } on RpcError catch (e) {
+        throw SendProblem('compose_failed', e.message);
+      }
+      payload = {'raw': composed['raw'], if (draft.threadId.isNotEmpty) 'threadId': draft.threadId};
+    }
+    final sendId = pending?.sendId ?? 'maprisma-send-${DateTime.now().microsecondsSinceEpoch}';
+    final attempt = pending ?? _PendingSend(sendId, a.id, a.provider);
+    attempt.payloads[fingerprint] = payload;
+    // Kept until the outbox answered: whatever happens next, a retry reuses this id.
+    _uncertain[draft.localId] = attempt;
     try {
-      final result = await api.outboxEnqueue(
-        a.id,
-        a.provider,
-        {'raw': payload['raw'], if (draft.threadId.isNotEmpty) 'threadId': draft.threadId},
-        sendId: sendId,
-        delaySeconds: undoSeconds,
-      );
+      final result = await api.outboxEnqueue(a.id, a.provider, payload, sendId: sendId, delaySeconds: undoSeconds);
       _applyOutbox(asMap(result['snapshot']));
     } on RpcError catch (e) {
-      throw SendProblem('queue_failed', e.message);
+      if (e.message == 'outbox_send_id_conflict') {
+        // The earlier attempt arrived meanwhile with the older text: the next Send sorts it out.
+        throw SendProblem('send_uncertain', e.message);
+      }
+      if (_refusedBeforeQueueing.contains(e.message)) _uncertain.remove(draft.localId);
+      throw SendProblem(_uncertain.containsKey(draft.localId) ? 'send_uncertain' : 'queue_failed', e.message);
     }
+    _uncertain.remove(draft.localId);
     _lastSend = _LastSend(sendId, a.id, draft.copy());
     tell(undoSeconds > 0 ? 'send_queued' : 'send_now', [undoSeconds]);
     return sendId;
+  }
+
+  /// Answers of `outbox.enqueue` that mean nothing was queued (validation before the queue).
+  static const _refusedBeforeQueueing = {
+    'outbox_invalid_params', 'outbox_invalid_payload', 'outbox_message_too_large', 'outbox_invalid_delay', 'outbox_full', 'invalid_params',
+  };
+
+  /// Sends whose outcome is unknown, by [Draft.localId].
+  final _uncertain = <String, _PendingSend>{};
+
+  /// This draft's last send failed without a clear answer (the next Send checks the outbox).
+  bool sendUncertain(Draft draft) => _uncertain.containsKey(draft.localId);
+
+  /// Looks up an uncertain earlier attempt: returns its send id when it already is this message
+  /// in the outbox, null when sending may go on (the attempt is dropped or still to be reused).
+  Future<String?> _reconcile(_PendingSend pending, String fingerprint, Draft draft) async {
+    Map<String, dynamic> found;
+    try {
+      found = await api.outboxSnapshot(pending.accountId, sendId: pending.sendId, includePayloads: true);
+    } on RpcError catch (e) {
+      throw SendProblem('send_uncertain', e.message);
+    }
+    final entry = [for (final e in asList(found['entries'])) asMap(e)].where((e) => asText(e['id']) == pending.sendId).firstOrNull;
+    if (entry == null) return null; // never arrived: the same id goes again
+    final state = asText(entry['state']);
+    final raw = asText(asMap(entry['payload'])['raw']);
+    // A sent entry no longer carries its MIME: then it is this message only when this text is
+    // the only one ever tried under the id.
+    final same = raw.isNotEmpty
+        ? asText(pending.payloads[fingerprint]?['raw']) == raw
+        : pending.payloads.length == 1 && pending.payloads.containsKey(fingerprint);
+    if (state == 'cancelled' || state == 'failed') {
+      // Over without being sent: a new attempt with a new id.
+      _uncertain.remove(draft.localId);
+      return null;
+    }
+    if (same && (state == 'queued' || state == 'sending' || state == 'sent')) {
+      // It is this very message: nothing more to send.
+      _uncertain.remove(draft.localId);
+      await _refreshOutbox(pending.accountId);
+      _lastSend = _LastSend(pending.sendId, pending.accountId, draft.copy());
+      tell(state == 'sent' ? 'sent' : (state == 'queued' && undoSeconds > 0 ? 'send_queued' : 'send_now'), [undoSeconds]);
+      return pending.sendId;
+    }
+    if (state == 'queued') {
+      // An older text waits: take it back, then send this one under a new id.
+      try {
+        await api.outboxUndo(pending.accountId, sendId: pending.sendId);
+      } on RpcError catch (e) {
+        throw SendProblem('send_uncertain', e.message);
+      }
+      _uncertain.remove(draft.localId);
+      await _refreshOutbox(pending.accountId);
+      return null;
+    }
+    // An older text is sending or sent, or the delivery is unknown: never a second copy. The
+    // user checks Sent; a further Send then is a new message.
+    _uncertain.remove(draft.localId);
+    await _refreshOutbox(pending.accountId);
+    throw SendProblem('earlier_sent');
+  }
+
+  Future<void> _refreshOutbox(String accountId) async {
+    try {
+      _applyOutbox(await api.outboxSnapshot(accountId));
+    } on RpcError {
+      // outbox.changed brings it
+    }
   }
 
   /// Alt+Z: takes the last send back while it still waits; returns its draft, or null.

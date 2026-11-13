@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 import 'package:maprisma_mail_core/testing.dart';
@@ -194,5 +195,150 @@ void main() {
     await c.moveTo('Receipts');
     expect(fake.folders['imap:me@example.org']!['Receipts']!.single.id, '3:INBOX');
     expect(c.messages.map((m) => m.id), isNot(contains('3:INBOX')));
+  });
+
+  group('an uncertain send is never delivered twice', () {
+    Draft hello(MailController c) => Draft(accountId: c.activeId, to: 'ada@example.org', subject: 'Hi', body: 'Hello Ada');
+    int enqueues(FakeMailBackend fake) => fake.calls.where((m) => m == 'outbox.enqueue').length;
+
+    test('a lost enqueue reply: Send again finds it in the outbox and sends nothing more', () async {
+      final (c, fake) = await started();
+      final draft = hello(c);
+      fake.losingReplies['outbox.enqueue'] = 1;
+      await expectLater(c.send(draft), throwsA(isA<SendProblem>().having((p) => p.code, 'code', 'send_uncertain')));
+      expect(c.sendUncertain(draft), isTrue);
+      expect(fake.outbox['imap:me@example.org'], hasLength(1), reason: 'the backend did queue it');
+      final id = await c.send(draft.copy());
+      expect(fake.outbox['imap:me@example.org'], hasLength(1), reason: 'no second entry');
+      expect(id, fake.outbox['imap:me@example.org']!.single['id']);
+      expect(enqueues(fake), 1, reason: 'found by outbox.snapshot, not queued again');
+      expect(c.sendUncertain(draft), isFalse);
+      expect(c.undoable, isNotNull, reason: 'Alt+Z still takes it back');
+      fake.deliverDue();
+      expect(fake.sentRaw, hasLength(1));
+    });
+
+    test('not in the outbox: the retry reuses the send id and the composed MIME', () async {
+      final (c, fake) = await started();
+      final draft = hello(c);
+      fake.failing['outbox.enqueue'] = 'backend_unavailable';
+      await expectLater(c.send(draft), throwsA(isA<SendProblem>().having((p) => p.code, 'code', 'send_uncertain')));
+      fake.failing.remove('outbox.enqueue');
+      await c.send(draft);
+      final ids = [for (final p in fake.callParams) if (p.containsKey('sendId') && p.containsKey('payload')) p['sendId']];
+      expect(ids, hasLength(2));
+      expect(ids.toSet(), hasLength(1), reason: 'the same id both times');
+      final raws = [for (final p in fake.callParams) if (p.containsKey('payload')) (p['payload'] as Map)['raw']];
+      expect(raws.toSet(), hasLength(1), reason: 'the same bytes (the dedup digest matches)');
+      expect(fake.calls.where((m) => m == 'message.compose'), hasLength(1));
+    });
+
+    test('a late duplicate of the first attempt is answered by the dedup, not queued twice', () async {
+      final (c, fake) = await started();
+      final draft = hello(c);
+      fake.losingReplies['outbox.enqueue'] = 1;
+      await expectLater(c.send(draft), throwsA(isA<SendProblem>()));
+      // The snapshot cannot be read: still uncertain, nothing queued again.
+      fake.failing['outbox.snapshot'] = 'backend_unavailable';
+      await expectLater(c.send(draft), throwsA(isA<SendProblem>().having((p) => p.code, 'code', 'send_uncertain')));
+      expect(enqueues(fake), 1);
+      fake.failing.remove('outbox.snapshot');
+      await c.send(draft);
+      expect(fake.outbox['imap:me@example.org'], hasLength(1));
+    });
+
+    test('edited after an uncertain failure: the waiting older text is taken back first', () async {
+      final (c, fake) = await started();
+      final draft = hello(c);
+      fake.losingReplies['outbox.enqueue'] = 1;
+      await expectLater(c.send(draft), throwsA(isA<SendProblem>()));
+      final edited = draft.copy()..body = 'Hello Ada, see you at noon';
+      await c.send(edited);
+      final entries = fake.outbox['imap:me@example.org']!;
+      expect(entries.map((e) => e['state']), ['cancelled', 'queued']);
+      expect(entries[0]['id'], isNot(entries[1]['id']));
+      fake.deliverDue();
+      expect(fake.sentRaw, hasLength(1));
+      expect(utf8.decode(base64Url.decode(base64Url.normalize(fake.sentRaw.single))), contains('see you at noon'));
+    });
+
+    test('edited, but the older text already left: refused, never a second copy', () async {
+      final (c, fake) = await started();
+      final draft = hello(c);
+      fake.losingReplies['outbox.enqueue'] = 1;
+      await expectLater(c.send(draft), throwsA(isA<SendProblem>()));
+      fake.deliverDue();
+      final edited = draft.copy()..body = 'changed';
+      await expectLater(c.send(edited), throwsA(isA<SendProblem>().having((p) => p.code, 'code', 'earlier_sent')));
+      expect(fake.sentRaw, hasLength(1));
+      expect(enqueues(fake), 1);
+    });
+
+    test('another draft never reuses an uncertain send id', () async {
+      final (c, fake) = await started();
+      fake.failing['outbox.enqueue'] = 'backend_unavailable';
+      await expectLater(c.send(hello(c)), throwsA(isA<SendProblem>()));
+      fake.failing.remove('outbox.enqueue');
+      await c.send(Draft(accountId: c.activeId, to: 'grace@example.org', subject: 'Other', body: 'x'));
+      final ids = [for (final p in fake.callParams) if (p.containsKey('payload')) p['sendId']];
+      expect(ids.toSet(), hasLength(2));
+    });
+
+    test('a refusal before queueing is a plain failure; the retry is a new attempt', () async {
+      final (c, fake) = await started();
+      final draft = hello(c);
+      fake.failing['outbox.enqueue'] = 'outbox_full';
+      await expectLater(c.send(draft), throwsA(isA<SendProblem>().having((p) => p.code, 'code', 'queue_failed')));
+      expect(c.sendUncertain(draft), isFalse);
+    });
+  });
+
+  group('a failed action only touches the list it started in', () {
+    test('archive in account A fails after switching to B: B keeps its own rows', () async {
+      final (c, fake) = await started();
+      final gate = Completer<void>();
+      fake.gate = gate;
+      final archive = c.act(MailOperation.archive, ids: ['6:INBOX', '5:INBOX']);
+      await settle();
+      fake.gate = null;
+      await c.selectAccount('jmap:robin@fastmail.example');
+      fake.throwAfterGate['mail.act'] = 'mail_action_failed';
+      gate.complete();
+      await archive;
+      await settle();
+      expect(c.activeId, 'jmap:robin@fastmail.example');
+      expect(c.messages.map((m) => m.id), ['M1'], reason: 'nothing of account A merged in');
+    });
+
+    test('a failed move after a mailbox switch is not merged into the new mailbox', () async {
+      final (c, fake) = await started();
+      final gate = Completer<void>();
+      fake.gate = gate;
+      c.setCursor(3);
+      final move = c.moveTo('Receipts');
+      await settle();
+      fake.gate = null;
+      await c.selectMailbox('sent');
+      fake.throwAfterGate['imap.modify'] = 'mail_action_failed';
+      gate.complete();
+      await move;
+      expect(c.mailbox, 'sent');
+      expect(c.messages.map((m) => m.id), ['1:Sent']);
+      expect(c.notice!.code, 'action_failed', reason: 'the failure is still told');
+    });
+
+    test('in the same list the rows still come back', () async {
+      final (c, fake) = await started();
+      final gate = Completer<void>();
+      fake.gate = gate;
+      final archive = c.act(MailOperation.archive, ids: ['6:INBOX']);
+      await settle();
+      expect(c.messages.map((m) => m.id), isNot(contains('6:INBOX')));
+      fake.gate = null;
+      fake.throwAfterGate['mail.act'] = 'mail_action_failed';
+      gate.complete();
+      await archive;
+      expect(c.messages.first.id, '6:INBOX');
+    });
   });
 }

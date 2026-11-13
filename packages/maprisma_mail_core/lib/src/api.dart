@@ -160,7 +160,8 @@ final class MailApi {
   /// Queues [payload] for [accountId]; it is sent after [delaySeconds] (undo until then).
   Future<Map<String, dynamic>> outboxEnqueue(String accountId, String provider, Map<String, Object?> payload, {required String sendId, int delaySeconds = 10}) =>
       _map('outbox.enqueue', {'accountId': accountId, 'provider': provider, 'payload': payload, 'sendId': sendId, 'delaySeconds': delaySeconds.clamp(0, 60)});
-  Future<Map<String, dynamic>> outboxSnapshot(String accountId, {String? sendId}) => _map('outbox.snapshot', {'accountId': accountId, 'sendId': ?sendId});
+  Future<Map<String, dynamic>> outboxSnapshot(String accountId, {String? sendId, bool includePayloads = false}) =>
+      _map('outbox.snapshot', {'accountId': accountId, 'sendId': ?sendId, if (includePayloads) 'includePayloads': true});
   Future<Map<String, dynamic>> outboxUndo(String accountId, {String? sendId}) => _map('outbox.undo', {'accountId': accountId, 'sendId': ?sendId});
   Future<Map<String, dynamic>> outboxFlush(String accountId) => _map('outbox.flush', {'accountId': accountId});
   Future<Map<String, dynamic>> outboxForget(String accountId, String sendId) => _map('outbox.forget', {'accountId': accountId, 'sendId': sendId});
