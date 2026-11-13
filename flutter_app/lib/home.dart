@@ -15,6 +15,7 @@ import 'services.dart';
 import 'settings_page.dart';
 import 'setup_page.dart';
 import 'sidebar.dart';
+import 'window.dart';
 
 /// The window's widths (omamail's DESIGN.md modes): wide shows sidebar, list and reader; medium
 /// folds the sidebar to an icon rail; compact puts mailbox tabs above the list and shows the
@@ -41,10 +42,13 @@ class MailHome extends StatefulWidget {
 class MailHomeState extends State<MailHome> {
   MailController get mail => widget.services.mail;
   SidePage page = SidePage.none;
-  Draft? draft;
+  /// The message being written (outside the composer widget, so Settings or a rebuild never
+  /// loses it); null: none.
+  DraftSession? session;
   bool sidebarHidden = false;
   /// A fresh key per draft: a new message never inherits the last one's fields.
   var composer = GlobalKey<ComposerState>();
+  bool _closing = false;
   final search = TextEditingController();
   final searchFocus = FocusNode();
   final readerScroll = ScrollController();
@@ -61,6 +65,7 @@ class MailHomeState extends State<MailHome> {
 
   @override
   void dispose() {
+    session?.dispose();
     HardwareKeyboard.instance.removeHandler(_key);
     widget.listenable.removeListener(_changed);
     search.dispose();
@@ -86,10 +91,14 @@ class MailHomeState extends State<MailHome> {
 
   // --- Esc / Back --------------------------------------------------------------------------
   /// Something above the list is open: Esc goes back to it first.
-  bool get hasSidePage => page != SidePage.none || draft != null || mail.reader != null || mail.query.isNotEmpty || mail.checked.isNotEmpty;
+  bool get hasSidePage => page != SidePage.none || session != null || mail.reader != null || mail.query.isNotEmpty || mail.checked.isNotEmpty;
 
   void back() {
-    if (draft != null) {
+    if (page != SidePage.none && session != null) {
+      // Settings or setup over a message being written: back to it.
+      if (page == SidePage.setup && mail.accounts.isEmpty) return;
+      setState(() => page = SidePage.none);
+    } else if (session != null) {
       final state = composer.currentState;
       if (state == null) {
         closeComposer();
@@ -114,7 +123,7 @@ class MailHomeState extends State<MailHome> {
   void openLink(String url) {
     if (url.toLowerCase().startsWith('mailto:')) {
       final to = Uri.decodeComponent(url.substring(7).split('?').first);
-      compose(Draft(accountId: mail.activeId, to: to));
+      unawaited(compose(Draft(accountId: mail.activeId, to: to)));
       return;
     }
     final open = widget.openUrl;
@@ -125,25 +134,85 @@ class MailHomeState extends State<MailHome> {
     }
   }
 
-  void compose([Draft? d]) {
+  /// Opens the composer with [d] (default: a new message). A message already being written is
+  /// never replaced silently: an edited one asks first, one being sent stays.
+  Future<void> compose([Draft? d, bool edited = false]) async {
     if (mail.account == null) return;
-    setState(() {
-      draft = d ?? mail.newDraft();
-      composer = GlobalKey<ComposerState>();
-      page = SidePage.none;
-    });
+    if (!await _mayReplace()) return;
+    if (!mounted) return;
+    _setSession(DraftSession(d ?? mail.newDraft(), edited: edited));
   }
 
-  void closeComposer() => setState(() => draft = null);
+  /// The open message may go: none, untouched, or the user said Discard.
+  Future<bool> _mayReplace() async {
+    final s = session;
+    if (s == null) return true;
+    if (s.sending) return false;
+    if (!s.dirty) return true;
+    if (page != SidePage.none) setState(() => page = SidePage.none);
+    return askDiscard(context);
+  }
+
+  void _setSession(DraftSession? next) {
+    final old = session;
+    setState(() {
+      session = next;
+      composer = GlobalKey<ComposerState>();
+      if (next != null) page = SidePage.none;
+    });
+    // The window's close button asks Dart first while a message is open.
+    unawaited(AppWindow.guard(next != null));
+    if (old != null && !identical(old, next)) WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
+  }
+
+  void closeComposer() => _setSession(null);
+
+  /// Ctrl+Enter / Send: the session sends (on to its end even if Settings is opened meanwhile);
+  /// queued, the composer closes.
+  Future<void> sendDraft() async {
+    final s = session;
+    if (s == null) return;
+    if (await s.send(mail) && identical(session, s) && mounted) closeComposer();
+  }
 
   Future<void> reply(DraftKind kind) async {
     final d = await mail.replyDraft(kind);
-    if (d != null && mounted) compose(d);
+    if (d != null && mounted) await compose(d);
   }
 
+  /// Alt+Z: the last send back into the editor — asking first when another message is being
+  /// written (else that one would be replaced).
   Future<void> undoSend() async {
+    if (mail.undoable == null) {
+      await mail.undoSend(); // says it is too late
+      return;
+    }
+    if (!await _mayReplace() || !mounted) return;
     final back = await mail.undoSend();
-    if (back != null && mounted) compose(back);
+    if (back != null && mounted) _setSession(DraftSession(back, edited: true));
+  }
+
+  /// The window's close button (the runner asked): a message being written is finished first
+  /// (a send under way ends; an edited one asks), then the window closes (or hides while mail
+  /// waits in the outbox).
+  Future<void> windowCloseRequested() async {
+    if (_closing) return;
+    _closing = true;
+    try {
+      final running = session?.inFlight;
+      if (running != null) await running;
+      final s = session;
+      if (s != null && mounted) {
+        if (s.dirty) {
+          if (page != SidePage.none) setState(() => page = SidePage.none);
+          if (!await askDiscard(context)) return;
+        }
+        if (mounted && identical(session, s)) closeComposer();
+      }
+      await AppWindow.close();
+    } finally {
+      _closing = false;
+    }
   }
 
   Future<void> moveDialog() async {
@@ -208,7 +277,7 @@ class MailHomeState extends State<MailHome> {
       openSettings();
       return true;
     }
-    if (page != SidePage.none || draft != null || mail.account == null) return false;
+    if (page != SidePage.none || session != null || mail.account == null) return false;
     // Mailboxes and accounts by number (also from the search field).
     final digit = _digit(key);
     if (digit != null && ctrl && !alt && digit >= 1) {
@@ -282,7 +351,7 @@ class MailHomeState extends State<MailHome> {
     } else if (key == LogicalKeyboardKey.keyF) {
       unawaited(reply(DraftKind.forward));
     } else if (key == LogicalKeyboardKey.keyC) {
-      compose();
+      unawaited(compose());
     } else {
       return false;
     }
@@ -370,8 +439,8 @@ class MailHomeState extends State<MailHome> {
           body = Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              if (draft == null && mail.reader == null) MailboxTabs(mail: mail, onMailbox: _mailbox),
-              Expanded(child: draft != null || mail.reader != null ? content : list),
+              if (session == null && mail.reader == null) MailboxTabs(mail: mail, onMailbox: _mailbox),
+              Expanded(child: session != null || mail.reader != null ? content : list),
             ],
           );
       }
@@ -396,9 +465,9 @@ class MailHomeState extends State<MailHome> {
   }
 
   Widget _content(LayoutMode layout) {
-    final d = draft;
+    final d = session;
     if (d != null) {
-      return Composer(key: composer, mail: mail, draft: d, onClose: closeComposer, onSent: closeComposer);
+      return Composer(key: composer, mail: mail, session: d, onClose: closeComposer, onSend: () => unawaited(sendDraft()));
     }
     final r = mail.reader;
     if (r != null) {
@@ -500,7 +569,7 @@ class MailHomeState extends State<MailHome> {
           if (layout == LayoutMode.compact)
             IconButton(key: const ValueKey('compact-settings'), tooltip: tr('Settings'), onPressed: openSettings, icon: const Icon(Icons.settings_outlined)),
           const SizedBox(width: AppSpace.xs),
-          FilledButton.icon(key: const ValueKey('compose'), onPressed: () => compose(), icon: const Icon(Icons.edit_outlined, size: 18), label: Text(tr('Compose'))),
+          FilledButton.icon(key: const ValueKey('compose'), onPressed: () => unawaited(compose()), icon: const Icon(Icons.edit_outlined, size: 18), label: Text(tr('Compose'))),
         ],
       ),
     );
@@ -517,7 +586,7 @@ class MailHomeState extends State<MailHome> {
       if (error != null) trf('Checking failed: {0}', [errorText(error)]),
       if (queued > 0) trf('{0} waiting to be sent', [queued]),
     ].join('  ·  ');
-    final hints = draft != null
+    final hints = session != null
         ? [('Ctrl+Enter', tr('send')), ('Esc', tr('close'))]
         : mail.reader != null
             ? [('j/k', tr('next')), ('u', tr('list')), ('r', tr('reply')), ('e', tr('archive')), ('d', tr('trash')), ('?', tr('keys'))]

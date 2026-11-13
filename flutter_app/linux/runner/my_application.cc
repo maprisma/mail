@@ -11,13 +11,16 @@
 // hides the window when it is shown (in front or not) and shows it otherwise. Dart calls
 // "hide" (Esc on the main page), "size" (the saved size), "geometry", "title" (with the unread
 // count) and "busy": while mail waits in the outbox, the close button hides the window instead
-// of quitting (rule 6: closing never drops a send), so the backend can deliver it.
+// of quitting (rule 6: closing never drops a send), so the backend can deliver it. "guard"
+// (a message is being written): the close button only sends "close-request" to Dart, which
+// asks before discarding an edited draft and then calls "close" (hide while busy, else quit).
 
 struct _MyApplication {
   GtkApplication parent_instance;
   char** dart_entrypoint_arguments;
   FlMethodChannel* window_channel;
   gboolean busy;
+  gboolean guard;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -114,6 +117,17 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     MyApplication* self = MY_APPLICATION(user_data);
     if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) self->busy = fl_value_get_bool(args);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (g_strcmp0(name, "guard") == 0) {
+    MyApplication* self = MY_APPLICATION(user_data);
+    if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) self->guard = fl_value_get_bool(args);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (g_strcmp0(name, "close") == 0) {
+    // Dart has dealt with the draft: close as the button does without the guard.
+    MyApplication* self = MY_APPLICATION(user_data);
+    self->guard = FALSE;
+    GtkWindow* window = main_window(g_application_get_default());
+    if (window != nullptr) gtk_window_close(window);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (g_strcmp0(name, "title") == 0) {
     GtkWindow* window = main_window(g_application_get_default());
     if (window != nullptr && args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_STRING) {
@@ -133,10 +147,17 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
   fl_method_call_respond(call, response, nullptr);
 }
 
-// The close button: while mail waits to be sent the window only hides (the backend sends it);
+// The close button: while a message is being written Dart decides (it asks before dropping an
+// edited draft); while mail waits to be sent the window only hides (the backend sends it);
 // otherwise the app ends, and with it the backend (its stdin closes).
 static gboolean delete_event_cb(GtkWidget* widget, GdkEvent* event, gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
+  if (self->guard && self->window_channel != nullptr) {
+    gtk_widget_show(widget);
+    gtk_window_present(GTK_WINDOW(widget));
+    fl_method_channel_invoke_method(self->window_channel, "close-request", nullptr, nullptr, nullptr, nullptr);
+    return TRUE;
+  }
   if (self->busy) {
     gtk_widget_hide(widget);
     return TRUE;

@@ -66,6 +66,14 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     configureLanguage(settings['language'] as String?);
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
+    AppWindow.listen(onCloseRequest: () async {
+      final h = home.currentState;
+      if (h == null) {
+        await AppWindow.close();
+      } else {
+        await h.windowCloseRequested();
+      }
+    });
     HardwareKeyboard.instance.addHandler(_f12);
     listenable.addListener(_mailChanged);
     if (widget.relook case final every?) _relook = Timer.periodic(every, (_) => _reloadLook());

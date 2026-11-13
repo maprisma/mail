@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -182,5 +184,123 @@ void main() {
     await tester.tap(find.text('Quarterly report'));
     await settle(tester);
     expect(find.textContaining('Open the report', findRichText: true), findsOneWidget);
+  });
+
+  group('a message being written is never lost', () {
+    const window = MethodChannel('maprisma-mail/window');
+    List<MethodCall> runner(WidgetTester tester) {
+      final calls = <MethodCall>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(window, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(window, null));
+      return calls;
+    }
+
+    Future<void> fromRunner(WidgetTester tester, String method) async {
+      // Not awaited: the answer waits for the discard question.
+      unawaited(tester.binding.defaultBinaryMessenger.handlePlatformMessage(window.name, const StandardMethodCodec().encodeMethodCall(MethodCall(method)), (_) {}));
+      await settle(tester);
+    }
+
+    String field(WidgetTester tester, String key) => tester.widget<TextField>(find.byKey(ValueKey(key))).controller!.text;
+
+    testWidgets('Settings and back: the edits are still there', (tester) async {
+      await openWindow(tester);
+      await key(tester, LogicalKeyboardKey.keyC, character: 'c');
+      await tester.enterText(find.byKey(const ValueKey('compose-subject')), 'Half written');
+      await tester.enterText(find.byKey(const ValueKey('compose-body')), 'Dear Ada,');
+      await key(tester, LogicalKeyboardKey.comma, ctrl: true);
+      expect(find.byKey(const ValueKey('settings-page')), findsOneWidget);
+      await key(tester, LogicalKeyboardKey.escape);
+      expect(find.byKey(const ValueKey('settings-page')), findsNothing);
+      expect(field(tester, 'compose-subject'), 'Half written');
+      expect(field(tester, 'compose-body'), 'Dear Ada,');
+    });
+
+    testWidgets('Compose while writing asks first; Keep writing keeps it', (tester) async {
+      await openWindow(tester);
+      await key(tester, LogicalKeyboardKey.keyC, character: 'c');
+      await tester.enterText(find.byKey(const ValueKey('compose-subject')), 'Keep me');
+      await tester.tap(find.byKey(const ValueKey('compose')));
+      await settle(tester);
+      expect(find.text('Discard this message?'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('discard-keep')));
+      await settle(tester);
+      expect(field(tester, 'compose-subject'), 'Keep me');
+      await tester.tap(find.byKey(const ValueKey('compose')));
+      await settle(tester);
+      await tester.tap(find.byKey(const ValueKey('discard-confirm')));
+      await settle(tester);
+      expect(field(tester, 'compose-subject'), isEmpty, reason: 'discarded: a new message');
+    });
+
+    testWidgets('Alt+Z while writing another message asks before replacing it', (tester) async {
+      final w = await openWindow(tester);
+      await key(tester, LogicalKeyboardKey.keyC, character: 'c');
+      await tester.enterText(find.byKey(const ValueKey('compose-to')), 'ada@example.org');
+      await tester.enterText(find.byKey(const ValueKey('compose-subject')), 'First');
+      await key(tester, LogicalKeyboardKey.enter, ctrl: true);
+      await key(tester, LogicalKeyboardKey.keyC, character: 'c');
+      await tester.enterText(find.byKey(const ValueKey('compose-subject')), 'Second');
+      await key(tester, LogicalKeyboardKey.keyZ, alt: true);
+      expect(find.text('Discard this message?'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('discard-keep')));
+      await settle(tester);
+      expect(field(tester, 'compose-subject'), 'Second');
+      expect(w.fake.outbox['imap:me@example.org']!.single['state'], 'queued', reason: 'not taken back');
+    });
+
+    testWidgets('the close button goes through the draft check', (tester) async {
+      final calls = runner(tester);
+      await openWindow(tester);
+      await key(tester, LogicalKeyboardKey.keyC, character: 'c');
+      expect(calls.where((c) => c.method == 'guard').last.arguments, isTrue, reason: 'the runner asks Dart while a message is open');
+      await tester.enterText(find.byKey(const ValueKey('compose-subject')), 'Unsent');
+      await fromRunner(tester, 'close-request');
+      expect(find.text('Discard this message?'), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('discard-keep')));
+      await settle(tester);
+      expect(calls.where((c) => c.method == 'close'), isEmpty, reason: 'kept: the window stays');
+      expect(field(tester, 'compose-subject'), 'Unsent');
+      await fromRunner(tester, 'close-request');
+      await tester.tap(find.byKey(const ValueKey('discard-confirm')));
+      await settle(tester);
+      expect(calls.where((c) => c.method == 'close'), hasLength(1));
+      expect(calls.where((c) => c.method == 'guard').last.arguments, isFalse);
+    });
+
+    testWidgets('an untouched message closes with the window at once', (tester) async {
+      final calls = runner(tester);
+      await openWindow(tester);
+      await key(tester, LogicalKeyboardKey.keyC, character: 'c');
+      await fromRunner(tester, 'close-request');
+      expect(find.text('Discard this message?'), findsNothing);
+      expect(calls.where((c) => c.method == 'close'), hasLength(1));
+    });
+
+    testWidgets('while it is sent the fields are read-only; it closes when queued, even from Settings', (tester) async {
+      final w = await openWindow(tester);
+      await key(tester, LogicalKeyboardKey.keyC, character: 'c');
+      await tester.enterText(find.byKey(const ValueKey('compose-to')), 'ada@example.org');
+      await tester.enterText(find.byKey(const ValueKey('compose-body')), 'Final text');
+      final gate = Completer<void>();
+      w.fake.gate = gate;
+      await tester.tap(find.byKey(const ValueKey('compose-send')));
+      await tester.pump();
+      for (final k in ['compose-to', 'compose-subject', 'compose-body']) {
+        expect(tester.widget<TextField>(find.byKey(ValueKey(k))).readOnly, isTrue, reason: '$k: nothing typed now could be lost');
+      }
+      expect(tester.widget<TextButton>(find.byKey(const ValueKey('compose-discard'))).onPressed, isNull);
+      // Settings meanwhile: the send still finishes and closes the message.
+      await key(tester, LogicalKeyboardKey.comma, ctrl: true);
+      w.fake.gate = null;
+      gate.complete();
+      await settle(tester);
+      await key(tester, LogicalKeyboardKey.escape);
+      expect(find.byKey(const ValueKey('compose-body')), findsNothing, reason: 'sent: no stale copy to send again');
+      expect(w.fake.outbox['imap:me@example.org']!.single['state'], 'queued');
+    });
   });
 }

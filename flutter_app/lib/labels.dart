@@ -101,5 +101,7 @@ String sendProblemText(SendProblem p) => switch (p.code) {
       'bad_address' => trf('This is not an e-mail address: {0}', [p.detail]),
       'no_account' => tr('Choose the account to send from.'),
       'compose_failed' => tr('The message could not be prepared.'),
+      'send_uncertain' => tr('It is not clear whether the message reached the outbox. Send again: it is checked first and never sent twice.'),
+      'earlier_sent' => tr('An earlier version of this message has already been sent (or may have been). Check Sent before sending it again.'),
       _ => trf('The message could not be queued: {0}', [errorText(p.detail)]),
     };

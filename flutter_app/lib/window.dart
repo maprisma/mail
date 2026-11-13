@@ -4,13 +4,30 @@ import 'package:flutter/services.dart';
 abstract final class AppWindow {
   static const _channel = MethodChannel('maprisma-mail/window');
 
-  /// A second start's words (later: mailto: links).
-  static void onOpen(void Function(List<String> words) handler) {
+  /// Calls from the runner: a second start's words ("open", later mailto: links) and the close
+  /// button while [guard] is on ("close-request").
+  static void listen({void Function(List<String> words)? onOpen, Future<void> Function()? onCloseRequest}) {
     _channel.setMethodCallHandler((call) async {
-      if (call.method == 'open' && call.arguments is List) handler([for (final w in call.arguments as List) '$w']);
+      if (call.method == 'open' && call.arguments is List) onOpen?.call([for (final w in call.arguments as List) '$w']);
+      if (call.method == 'close-request') {
+        final handler = onCloseRequest;
+        if (handler == null) {
+          await close();
+        } else {
+          await handler();
+        }
+      }
       return null;
     });
   }
+
+  /// A message is being written: the close button asks Dart first ("close-request") instead of
+  /// ending the app, so its draft is never dropped without the discard question.
+  static Future<void> guard(bool value) => _call('guard', value);
+
+  /// Closes the window as its close button would without the guard: hidden while mail waits in
+  /// the outbox, else the app ends.
+  static Future<void> close() => _call('close');
 
   /// Esc on the main page: hidden as by `--toggle` (checks and sends go on).
   static Future<void> hide() => _call('hide');
