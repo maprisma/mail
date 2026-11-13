@@ -13,22 +13,34 @@ import 'package:path/path.dart' as p;
 enum DesktopId { cosmic, kde, hyprland, other }
 
 /// COSMIC / KDE / Hyprland / other from XDG_CURRENT_DESKTOP; MAPRISMA_MAIL_DESKTOP overrides it.
+/// Only when XDG_CURRENT_DESKTOP is unset or empty: the session's name (XDG_SESSION_DESKTOP,
+/// DESKTOP_SESSION), then Hyprland's or Plasma's own variables; anything unclear stays other.
 DesktopId detectDesktop(Map<String, String> env) {
   final forced = env['MAPRISMA_MAIL_DESKTOP']?.toLowerCase();
   for (final d in DesktopId.values) {
     if (d.name == forced) return d;
   }
-  final names = (env['XDG_CURRENT_DESKTOP'] ?? '').toUpperCase().split(':');
-  if (names.contains('COSMIC')) return DesktopId.cosmic;
-  if (names.contains('KDE')) return DesktopId.kde;
-  if (names.contains('HYPRLAND')) return DesktopId.hyprland;
+  DesktopId? named(String? value) {
+    final names = (value ?? '').toUpperCase().split(':');
+    if (names.contains('COSMIC')) return DesktopId.cosmic;
+    if (names.contains('KDE') || names.contains('PLASMA') || names.contains('PLASMAWAYLAND')) return DesktopId.kde;
+    if (names.contains('HYPRLAND')) return DesktopId.hyprland;
+    return null;
+  }
+
+  final current = env['XDG_CURRENT_DESKTOP'] ?? '';
+  if (current.isNotEmpty) return named(current) ?? DesktopId.other;
+  final session = named(env['XDG_SESSION_DESKTOP']) ?? named(env['DESKTOP_SESSION'] == null ? null : p.basename(env['DESKTOP_SESSION']!));
+  if (session != null) return session;
+  if ((env['HYPRLAND_INSTANCE_SIGNATURE'] ?? '').isNotEmpty) return DesktopId.hyprland;
+  if (env['KDE_FULL_SESSION'] == 'true') return DesktopId.kde;
   return DesktopId.other;
 }
 
 /// What the reader needs: the environment, the home and config folders, and a way to ask
 /// hyprctl (tests give fakes).
 final class LookContext {
-  LookContext({Map<String, String>? environment, String? home, Future<String?> Function(List<String> command)? run, DateTime Function()? clock})
+  LookContext({Map<String, String>? environment, String? home, Future<String?> Function(List<String> command)? run, DateTime Function()? clock, this.cosmicSystem = '/usr/share/cosmic'})
       : environment = environment ?? Platform.environment,
         home = home ?? (environment ?? Platform.environment)['HOME'] ?? '/',
         run = run ?? _run,
@@ -37,6 +49,9 @@ final class LookContext {
   final String home;
   final Future<String?> Function(List<String> command) run;
   final DateTime Function() clock;
+
+  /// COSMIC's system defaults (tests give a temp folder).
+  final String cosmicSystem;
   DesktopId get desktop => detectDesktop(environment);
   String get config {
     final x = environment['XDG_CONFIG_HOME'];
@@ -161,10 +176,14 @@ String? _read(String path, int max) {
 
 // --- COSMIC ----------------------------------------------------------------------------
 
+/// The user's config, else the system's defaults; in each the newest schema first (COSMIC 1.x
+/// keeps its themes in `v2` and leaves `v1` empty or stale; the Mode is still `v1`).
 String? _cosmicConfig(LookContext ctx, String component, String key) {
-  for (final base in [p.join(ctx.config, 'cosmic'), '/usr/share/cosmic']) {
-    final text = _read(p.join(base, component, 'v1', key), 256 * 1024);
-    if (text != null) return text;
+  for (final base in [p.join(ctx.config, 'cosmic'), ctx.cosmicSystem]) {
+    for (final version in const ['v2', 'v1']) {
+      final text = _read(p.join(base, component, version, key), 256 * 1024);
+      if (text != null) return text;
+    }
   }
   return null;
 }
