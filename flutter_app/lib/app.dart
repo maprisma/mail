@@ -146,7 +146,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
 
   void _titlebar() {
     final platform = WidgetsBinding.instance.platformDispatcher.platformBrightness;
-    AppWindow.titlebar(appTheme(platform, look['colors'] as Map? ?? {}, 12).brightness == Brightness.dark);
+    AppWindow.titlebar(appTheme(platform, look['colors'] as Map? ?? {}, 12, fonts: look['fonts'] as Map?).brightness == Brightness.dark);
   }
 
   /// Settings › Language, Corners, F12 and the rest: saved, then shown at once.
@@ -243,7 +243,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
       supportedLocales: [for (final code in languageNames.keys) Locale(code)],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       debugShowCheckedModeBanner: false,
-      theme: withWindowAlpha(appTheme(MediaQuery.platformBrightnessOf(context), look['colors'] as Map? ?? {}, radius), alpha),
+      theme: withWindowAlpha(appTheme(MediaQuery.platformBrightnessOf(context), look['colors'] as Map? ?? {}, radius, fonts: look['fonts'] as Map?), alpha),
       home: MailHome(
         key: home,
         services: widget.services,

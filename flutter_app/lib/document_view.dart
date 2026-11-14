@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 
 import 'app_look.dart';
+import 'theme.dart' show monoFont;
 
 /// Draws the backend's safe document tree (omamail's sanitizer output: elements, attributes
 /// and text only — no HTML, no scripts, no styles reach the app) in the window's own type:
@@ -129,7 +130,7 @@ final class _Builder {
           color: colors.surfaceContainer,
           child: SingleChildScrollView(
             scrollDirection: Axis.horizontal,
-            child: Text(_text(n), style: body.copyWith(fontFamily: 'monospace')),
+            child: Text(_text(n), style: body.copyWith(fontFamily: monoFont(context))),
           ),
         );
       case 'table' || 'thead' || 'tbody' || 'tfoot':
@@ -215,7 +216,7 @@ final class _Builder {
         case 's' || 'del' || 'strike':
           out.addAll(_inline(n.children, style.copyWith(decoration: TextDecoration.lineThrough), link: link));
         case 'code' || 'kbd' || 'tt' || 'samp':
-          out.addAll(_inline(n.children, style.copyWith(fontFamily: 'monospace'), link: link));
+          out.addAll(_inline(n.children, style.copyWith(fontFamily: monoFont(context)), link: link));
         case 'small' || 'sub' || 'sup':
           out.addAll(_inline(n.children, style.copyWith(fontSize: (style.fontSize ?? 14) * .85), link: link));
         case 'a':

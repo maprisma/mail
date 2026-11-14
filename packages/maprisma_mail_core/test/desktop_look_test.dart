@@ -86,4 +86,56 @@ void main() {
       expect(look['rounding'], 8);
     });
   });
+
+  group('fonts', () {
+    late Directory home;
+    setUp(() => home = Directory.systemTemp.createTempSync('mail-fonts'));
+    tearDown(() => home.deleteSync(recursive: true));
+    void write(String path, String text) => File('${home.path}/$path')
+      ..parent.createSync(recursive: true)
+      ..writeAsStringSync(text);
+    LookContext ctx(String desktop, {Future<String?> Function(List<String>)? run, DateTime? at}) => LookContext(
+          environment: {'XDG_CURRENT_DESKTOP': desktop, 'HOME': home.path},
+          home: home.path,
+          run: run ?? (_) async => null,
+          clock: () => at ?? DateTime(2026),
+          cosmicSystem: '${home.path}/system',
+        );
+
+    test('COSMIC: CosmicTk\'s interface and monospace families (v2 first)', () async {
+      expect((await desktopLook(ctx('COSMIC')))['fonts'], isEmpty);
+      const tk = '.config/cosmic/com.system76.CosmicTk';
+      write('$tk/v1/interface_font', '(\n    family: "Open Sans",\n    weight: Normal,\n)');
+      write('$tk/v1/monospace_font', '(\n    family: "Hack",\n    weight: Normal,\n)');
+      expect((await desktopLook(ctx('COSMIC')))['fonts'], {'ui': 'Open Sans', 'mono': 'Hack'});
+      write('$tk/v2/interface_font', '(family: "Inter")');
+      expect((await desktopFonts(ctx('COSMIC'))), {'ui': 'Inter', 'mono': 'Hack'});
+    });
+
+    test('KDE: kdeglobals\' font and fixed, the first field', () async {
+      expect(await desktopFonts(ctx('KDE')), isEmpty);
+      write('.config/kdeglobals', '[General]\nfixed=Hack,10,-1,5,400,0,0,0,0,0\nfont=Noto Sans,10,-1,5,400,0,0,0,0,0\n');
+      expect(await desktopFonts(ctx('KDE')), {'ui': 'Noto Sans', 'mono': 'Hack'});
+      write('.config/kdeglobals', '[General]\nfont= ,10\nfixed=${'x' * 101}\n');
+      expect(await desktopFonts(ctx('KDE')), isEmpty);
+    });
+
+    test('Hyprland and other: gsettings without the size, asked at most every 30 s', () async {
+      final asked = <List<String>>[];
+      Future<String?> gsettings(List<String> c) async {
+        asked.add(c);
+        return switch (c.last) { 'font-name' => "'Noto Sans  10'\n", 'monospace-font-name' => "'Hack, 10.5'\n", _ => null };
+      }
+
+      final at = DateTime(2030);
+      expect(await desktopFonts(ctx('Hyprland', run: gsettings, at: at)), {'ui': 'Noto Sans', 'mono': 'Hack'});
+      await desktopFonts(ctx('GNOME', run: gsettings, at: at.add(const Duration(seconds: 10))));
+      expect(asked, hasLength(2));
+      expect(asked.first, ['gsettings', 'get', 'org.gnome.desktop.interface', 'font-name']);
+      // without gsettings: none
+      expect(await desktopFonts(ctx('GNOME', at: at.add(const Duration(minutes: 1)))), isEmpty);
+      expect(pangoFamily('JetBrains Mono Nerd Font 12'), 'JetBrains Mono Nerd Font');
+      expect(pangoFamily('Hack'), 'Hack');
+    });
+  });
 }

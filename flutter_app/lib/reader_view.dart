@@ -131,7 +131,7 @@ class ReaderView extends StatelessWidget {
         : SelectableText(
             reader.plainText.isEmpty ? (s?.snippet ?? '') : reader.plainText,
             key: const ValueKey('plain-body'),
-            style: text.bodyMedium?.copyWith(height: 1.45, fontFamily: mode == ReaderMode.plain ? 'monospace' : null),
+            style: text.bodyMedium?.copyWith(height: 1.45, fontFamily: mode == ReaderMode.plain ? monoFont(context) : null),
           );
     final attachments = reader.attachments;
     return Column(
