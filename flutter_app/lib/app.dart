@@ -14,6 +14,7 @@ import 'home.dart';
 import 'services.dart';
 import 'theme.dart';
 import 'window.dart';
+import 'window_style.dart';
 import 'window_size.dart';
 
 /// The whole window, dialogs included, for F12's picture (MaterialApp.builder).
@@ -43,6 +44,8 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
   final _messenger = GlobalKey<ScaffoldMessengerState>();
   final home = GlobalKey<MailHomeState>();
   Timer? _relook, _lookCooling;
+  /// Maprisma Settings › App windows: see-through windows for all Maprisma apps (window_style.dart).
+  WindowStyleWatcher? _windowStyle;
   String _title = '';
   bool _busy = false;
 
@@ -80,7 +83,10 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     });
     HardwareKeyboard.instance.addHandler(_f12);
     listenable.addListener(_mailChanged);
-    if (widget.relook case final every?) _relook = Timer.periodic(every, (_) => _reloadLook());
+    if (widget.relook case final every?) {
+      _relook = Timer.periodic(every, (_) => _reloadLook());
+      _windowStyle = WindowStyleWatcher();
+    }
     _titlebar();
     _mailChanged();
   }
@@ -94,6 +100,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     listenable.dispose();
     _windowSize.dispose();
     _relook?.cancel();
+    _windowStyle?.dispose();
     _lookCooling?.cancel();
     super.dispose();
   }
@@ -220,6 +227,12 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final radius = cornerRadius(settings['corners'] as String? ?? 'desktop', look['rounding'] as int?);
+    final style = _windowStyle;
+    if (style == null) return _app(context, radius, 1);
+    return ValueListenableBuilder<double>(valueListenable: style, builder: (context, alpha, _) => _app(context, radius, alpha));
+  }
+
+  Widget _app(BuildContext context, double radius, double alpha) {
     return MaterialApp(
       title: tr('Maprisma Mail'),
       navigatorKey: _navigator,
@@ -230,7 +243,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
       supportedLocales: [for (final code in languageNames.keys) Locale(code)],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       debugShowCheckedModeBanner: false,
-      theme: appTheme(MediaQuery.platformBrightnessOf(context), look['colors'] as Map? ?? {}, radius),
+      theme: withWindowAlpha(appTheme(MediaQuery.platformBrightnessOf(context), look['colors'] as Map? ?? {}, radius), alpha),
       home: MailHome(
         key: home,
         services: widget.services,
