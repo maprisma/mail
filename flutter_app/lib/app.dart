@@ -65,6 +65,12 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     tiled: () => tiledByMaprismaTiling('com.maprisma.Mail'),
   );
 
+  /// Hyprland: the window's place, kept and put back each time it shows (window_size.dart).
+  late final _windowPlace = WindowPlaceKeeper(
+    saved: parseWindowPosition(settings['window_position']),
+    save: (x, y) async => widget.services.settings.set('window_position', [x, y]),
+  );
+
   @override
   void initState() {
     super.initState();
@@ -82,6 +88,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
       }
     });
     HardwareKeyboard.instance.addHandler(_f12);
+    _windowPlace.start();
     listenable.addListener(_mailChanged);
     if (widget.relook case final every?) {
       _relook = Timer.periodic(every, (_) => _reloadLook());
@@ -99,6 +106,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     listenable.removeListener(_mailChanged);
     listenable.dispose();
     _windowSize.dispose();
+    _windowPlace.dispose();
     _relook?.cancel();
     _windowStyle?.dispose();
     _lookCooling?.cancel();
@@ -128,6 +136,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    _windowPlace.lifecycle(AppLifecycleStateName.values.byName(state.name));
     if (state == AppLifecycleState.resumed && _lookCooling?.isActive != true) _reloadLook();
   }
 

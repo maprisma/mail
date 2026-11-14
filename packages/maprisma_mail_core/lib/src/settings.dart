@@ -40,6 +40,8 @@ final class SettingsStore {
         'undo_seconds' => v is int && v >= 0 && v <= 60,
         'check_seconds' => v is int && v >= 30 && v <= 3600,
         'window_size' => v is List && v.length == 2 && v.every((x) => x is int && x > 0 && x <= 20000),
+        // Hyprland: the window's place [x, y] (layout pixels, may be negative), saved when it moved.
+        'window_position' => v is List && v.length == 2 && v.every((x) => x is int && x.abs() <= 100000),
         _ => true,
       };
 
