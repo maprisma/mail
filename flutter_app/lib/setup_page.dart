@@ -68,8 +68,12 @@ class SetupPageState extends State<SetupPage> {
     }
   }
 
+  bool _disposed = false;
+
   @override
   void dispose() {
+    // Leaving the page (Back) ends a running sign-in.
+    _disposed = true;
     flow?.cancel();
     for (final c in [email, name, secret, user, imapHost, imapPort, smtpHost, smtpPort, jmapServer, googleClient, microsoftClient]) {
       c.dispose();
@@ -167,7 +171,7 @@ class SetupPageState extends State<SetupPage> {
   /// Runs [signIn] with a fresh [flow]: busy while it runs, its problem shown after.
   Future<T?> _run<T>(Future<T> Function(SignInFlow flow) signIn) async {
     final f = SignInFlow(onChange: () {
-      if (mounted) setState(() {});
+      if (mounted && !_disposed) setState(() {});
     });
     setState(() {
       flow = f;
