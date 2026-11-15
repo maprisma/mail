@@ -259,6 +259,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
         listenable: listenable,
         settings: settings,
         onSetting: setSetting,
+        openUrl: widget.services.openUrl,
       ),
     );
   }

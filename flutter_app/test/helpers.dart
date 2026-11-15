@@ -33,7 +33,7 @@ const lightLook = {
   'is_dark': false,
 };
 
-Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Map<String, dynamic> look = darkLook, Size size = const Size(1280, 800), Map<String, Object?> settings = const {}, bool start = true, MailAi Function(Directory dir, SettingsStore store)? ai}) async {
+Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Map<String, dynamic> look = darkLook, Size size = const Size(1280, 800), Map<String, Object?> settings = const {}, bool start = true, MailAi Function(Directory dir, SettingsStore store)? ai, void Function(String url)? openUrl, OAuthClientStore? clients, Future<void> Function(Duration)? signInPause}) async {
   configureLanguage('en');
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -47,11 +47,19 @@ Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Ma
   final mail = MailController(api: api, notifications: fake.notifications, undoSeconds: store.read()['undo_seconds'] as int);
   final services = MailServices(
     mail: mail,
-    setup: AccountSetup(api, clearRegistry: (stillCurrent) async {
-      if (!await stillCurrent()) return false;
-      fake.registry = {'version': 1, 'accounts': [], 'activeId': ''};
-      return true;
-    }),
+    setup: AccountSetup(
+      api,
+      clearRegistry: (stillCurrent) async {
+        if (!await stillCurrent()) return false;
+        fake.registry = {'version': 1, 'accounts': [], 'activeId': ''};
+        return true;
+      },
+      clients: clients,
+      // A browser sign-in polls in test time (pump advances it), never for real seconds.
+      pause: signInPause ?? (d) => Future<void>.delayed(const Duration(milliseconds: 50)),
+    ),
+    // Links never reach a real browser in tests.
+    openUrl: openUrl ?? (_) {},
     settings: store,
     readLook: () async => look,
     ai: ai?.call(dir, store),

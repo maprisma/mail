@@ -22,6 +22,7 @@ class MailSettingsPage extends StatelessWidget {
 
   Future<void> _remove(BuildContext context, MailAccount account) async {
     var deleteSecret = !services.omamailInstalled;
+    final oauth = account.provider == 'gmail' || account.provider == 'outlook';
     final ok = await showDialog<bool>(
       context: context,
       builder: (context) => StatefulBuilder(
@@ -40,7 +41,7 @@ class MailSettingsPage extends StatelessWidget {
                   contentPadding: EdgeInsets.zero,
                   value: deleteSecret,
                   onChanged: (v) => setState(() => deleteSecret = v ?? false),
-                  title: Text(tr('Also delete the saved password from the keyring')),
+                  title: Text(oauth ? tr('Also sign out: delete the saved sign-in from the keyring') : tr('Also delete the saved password from the keyring')),
                   subtitle: services.omamailInstalled ? Text(tr('omamail is installed too and uses the same keyring entry for this address: leave it to keep omamail signed in.')) : null,
                 ),
               ],
@@ -144,12 +145,12 @@ class MailSettingsPage extends StatelessWidget {
               if (services.ai != null) _aiSection(context, services.ai!),
               SettingsSection(
                 title: tr('Accounts'),
-                note: tr('Passwords are kept in the keyring (Secret Service), never in a file.'),
+                note: tr('Passwords and sign-ins are kept in the keyring (Secret Service), never in a file; only a Google client’s ID and secret are in a private file.'),
                 children: [
                   for (final a in mail.accounts)
                     SettingsItem(
                       key: ValueKey('settings-account-${a.id}'),
-                      leading: Icon(a.provider == 'jmap' ? Icons.cloud_outlined : Icons.alternate_email, size: 20, color: scheme.onSurfaceVariant),
+                      leading: Icon(switch (a.provider) { 'jmap' => Icons.cloud_outlined, 'gmail' || 'outlook' => Icons.login, _ => Icons.alternate_email }, size: 20, color: scheme.onSurfaceVariant),
                       title: a.title,
                       description: [providerName(a.provider), if (a.label.isNotEmpty) a.email, if (a.senderName.isNotEmpty) a.senderName].join(' · '),
                       trailing: TextButton(
