@@ -1,4 +1,7 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
 
 import 'package:flutter/foundation.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
@@ -13,7 +16,15 @@ final class MailServices {
     this.backend,
     this.omamailInstalled = false,
     this.backendVersion = '',
+    this.ai,
+    this.stateHome = '',
   });
+
+  /// Mail's AI (null: no AI in this window, e.g. tests that don't need it).
+  final MailAi? ai;
+
+  /// XDG_STATE_HOME (the shared Ask AI log lives below it).
+  final String stateHome;
 
   final MailController mail;
   final AccountSetup setup;
@@ -56,7 +67,20 @@ final class MailServices {
       mail.started = true;
       mail.startError = state.reason;
     }
+    final env = Platform.environment;
+    final xdgConfig = env['XDG_CONFIG_HOME'] ?? '';
+    final configHome = xdgConfig.startsWith('/') ? xdgConfig : p.join(where.home, '.config');
+    final ai = MailAi(
+      home: where.home,
+      environment: Map.of(env),
+      sharedSettingsFile: sharedAiSettingsFile(configHome),
+      stateDir: where.state,
+      accountSetting: (id) => '${(store.read()['ai_accounts'] as Map)[id] ?? 'helper'}',
+      debugLog: () => store.read()['ai_debug_log'] == true,
+    )..pruneDebugLog();
     return MailServices(
+      ai: ai,
+      stateHome: p.dirname(where.state),
       mail: mail,
       setup: AccountSetup(api, clearRegistry: (stillCurrent) => clearRegistryFile(where.backendConfig, stillCurrent)),
       settings: store,
@@ -73,6 +97,19 @@ final class _SupervisorCaller implements RpcCaller {
   final BackendSupervisor backend;
   @override
   Future<Object?> call(String method, [Map<String, Object?> params = const {}, Duration? timeout]) => backend.call(method, params, timeout);
+}
+
+/// Any core [Notifier] as a Flutter [Listenable].
+final class NotifierListenable extends ChangeNotifier {
+  NotifierListenable(this.source) {
+    source.addListener(notifyListeners);
+  }
+  final Notifier source;
+  @override
+  void dispose() {
+    source.removeListener(notifyListeners);
+    super.dispose();
+  }
 }
 
 /// The core's [Notifier] as a Flutter [Listenable].

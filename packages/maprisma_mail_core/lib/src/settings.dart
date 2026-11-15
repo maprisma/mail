@@ -14,6 +14,9 @@ const settingDefaults = <String, Object?>{
   'reader_mode': 'reading',
   'undo_seconds': 10,
   'check_seconds': 120,
+  'ai_accounts': <String, Object?>{},
+  'ai_tone': 'mine',
+  'ai_debug_log': false,
 };
 
 final class SettingsStore {
@@ -42,6 +45,10 @@ final class SettingsStore {
         'window_size' => v is List && v.length == 2 && v.every((x) => x is int && x > 0 && x <= 20000),
         // Hyprland: the window's place [x, y] (layout pixels, may be negative), saved when it moved.
         'window_position' => v is List && v.length == 2 && v.every((x) => x is int && x.abs() <= 100000),
+        // Per account: 'off' | 'local' | 'helper' (missing = helper).
+        'ai_accounts' => v is Map && v.length <= 200 && v.entries.every((e) => e.key is String && const {'off', 'local', 'helper'}.contains(e.value)),
+        'ai_tone' => v is String && const {'mine', 'direct', 'warm', 'formal'}.contains(v),
+        'ai_debug_log' => v is bool,
         _ => true,
       };
 

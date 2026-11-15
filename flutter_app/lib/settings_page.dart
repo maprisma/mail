@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 
+import 'ai_widgets.dart';
 import 'app_look.dart';
 import 'labels.dart';
 import 'services.dart';
@@ -140,6 +141,7 @@ class MailSettingsPage extends StatelessWidget {
                   ),
                 ],
               ),
+              if (services.ai != null) _aiSection(context, services.ai!),
               SettingsSection(
                 title: tr('Accounts'),
                 note: tr('Passwords are kept in the keyring (Secret Service), never in a file.'),
@@ -184,5 +186,142 @@ class MailSettingsPage extends StatelessWidget {
     );
   }
 
+  Widget _aiSection(BuildContext context, MailAi ai) {
+    final rules = ai.rules;
+    final modes = Map<String, Object?>.from(settings['ai_accounts'] as Map? ?? const {});
+    final mail = services.mail;
+    return SettingsSection(
+      title: tr('AI'),
+      note: tr('AI only runs when you ask (Shift+S, Ctrl+/). Mail is cleaned first: hidden text, quotes and signatures removed, codes, passwords, card numbers and link tokens masked.'),
+      children: [
+        SettingsItem(
+          key: const ValueKey('settings-ai-helper'),
+          title: tr('AI helper'),
+          description: rules.broken
+              ? tr('The Ask AI rules in Maprisma Settings cannot be read: only local models, no AI changes.')
+              : !rules.online
+                  ? tr('Sending mail to online AI is switched off in Maprisma Settings › AI: only local models are used.')
+                  : tr('The one chosen in Maprisma Settings › AI, shared by every Maprisma app.'),
+          trailing: TextButton(key: const ValueKey('settings-ai-open'), onPressed: openAiRules, child: Text(tr('Open'))),
+        ),
+        for (final a in mail.accounts)
+          SettingsChoice<String>(
+            key: ValueKey('settings-ai-account-${a.id}'),
+            title: trf('AI for {0}', [a.title]),
+            value: '${modes[a.id] ?? 'helper'}',
+            choices: [('helper', tr('AI helper')), ('local', tr('Local model only')), ('off', tr('Off'))],
+            onChanged: (v) => onSetting('ai_accounts', {...modes, a.id: v}),
+          ),
+        SettingsChoice<String>(
+          key: const ValueKey('settings-ai-tone'),
+          title: tr('Tone of AI drafts'),
+          value: settings['ai_tone'] as String? ?? 'mine',
+          choices: [('mine', tr('My tone')), ('direct', tr('Direct')), ('warm', tr('Warm')), ('formal', tr('Formal'))],
+          onChanged: (v) => onSetting('ai_tone', v),
+        ),
+        if (mail.account != null) _ToneRow(key: ValueKey('settings-tone-${mail.account!.id}'), ai: ai, mail: mail, account: mail.account!),
+        SettingsToggle(
+          key: const ValueKey('settings-ai-debug'),
+          title: tr('Keep a debug log for 24 hours'),
+          description: tr('The exact prompts, in ~/.local/state/maprisma-mail/ai-log.jsonl (only you can read it). Off: they stay in memory and are gone when Mail closes.'),
+          value: settings['ai_debug_log'] == true,
+          onChanged: (v) {
+            onSetting('ai_debug_log', v);
+            if (!v) ai.pruneDebugLog();
+          },
+        ),
+      ],
+    );
+  }
+
   String errorOrState(BackendState s) => s.ready ? trf('Running (omamail {0})', [s.version]) : errorText(s.reason.isEmpty ? 'backend_unavailable' : s.reason);
+}
+
+/// "My tone" of the active account: learn it from sent mail (on this PC), forget it, or refine
+/// it once with AI after reviewing the snippets.
+class _ToneRow extends StatefulWidget {
+  const _ToneRow({super.key, required this.ai, required this.mail, required this.account});
+  final MailAi ai;
+  final MailController mail;
+  final MailAccount account;
+  @override
+  State<_ToneRow> createState() => _ToneRowState();
+}
+
+class _ToneRowState extends State<_ToneRow> {
+  bool busy = false;
+  String error = '';
+
+  String describe(Map<String, dynamic>? t) {
+    final langs = t?['languages'];
+    if (langs is! Map || langs.isEmpty) return tr('Not learned yet: Learn reads your sent mail on this PC (no AI) and keeps only greetings, sign-offs, length and form of address.');
+    final parts = <String>[];
+    for (final e in langs.entries) {
+      final v = e.value as Map;
+      final g = (v['greetings'] as List?)?.firstOrNull;
+      final s = (v['signoffs'] as List?)?.firstOrNull;
+      parts.add('${languageNames[e.key] ?? e.key}: ${[?g, ?s, trf('about {0} words', [v['median_words']])].join(' · ')}');
+    }
+    if (t?['style_notes'] is String) parts.add(tr('refined with AI'));
+    return parts.join('  ·  ');
+  }
+
+  Future<void> learn() async {
+    setState(() {
+      busy = true;
+      error = '';
+    });
+    try {
+      final texts = await widget.mail.sentTexts(widget.account.id);
+      widget.ai.saveTone(widget.account.id, texts);
+      if (texts.isEmpty) error = tr('No sent mail found.');
+    } on Object catch (e) {
+      error = aiErrorText(e).text;
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  Future<void> refine() async {
+    setState(() {
+      busy = true;
+      error = '';
+    });
+    try {
+      final snippets = toneSnippets(await widget.mail.sentTexts(widget.account.id));
+      if (!mounted) return;
+      if (snippets.isEmpty) {
+        error = tr('No sent mail found.');
+        return;
+      }
+      final chosen = await reviewToneSnippets(context, snippets);
+      if (chosen == null) return;
+      await widget.ai.refineTone(widget.account.id, chosen);
+    } on Object catch (e) {
+      error = aiErrorText(e).text;
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final tone = widget.ai.readTone(widget.account.id);
+    return SettingsItem(
+      title: trf('My tone ({0})', [widget.account.title]),
+      description: error.isNotEmpty ? error : describe(tone),
+      trailing: busy
+          ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+          : Wrap(spacing: AppSpace.xs, children: [
+              TextButton(key: const ValueKey('tone-learn'), onPressed: learn, child: Text(tone == null ? tr('Learn') : tr('Learn again'))),
+              if (tone != null) TextButton(key: const ValueKey('tone-refine'), onPressed: refine, child: Text(tr('Refine with AI…'))),
+              if (tone != null)
+                TextButton(
+                  key: const ValueKey('tone-forget'),
+                  onPressed: () => setState(() => widget.ai.forgetTone(widget.account.id)),
+                  child: Text(tr('Forget')),
+                ),
+            ]),
+    );
+  }
 }

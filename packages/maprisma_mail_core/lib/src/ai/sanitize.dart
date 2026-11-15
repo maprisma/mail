@@ -217,6 +217,25 @@ String stripQuotedAndSignature(String text) {
   return kept.join('\n').replaceAll(RegExp(r'\n{3,}'), '\n\n').trim();
 }
 
+/// Where the quoted history (or the signature) of a draft starts: the user's own text is
+/// before it. [text].length when there is none.
+int quoteStart(String text) {
+  final lines = text.split('\n');
+  var offset = 0;
+  for (var i = 0; i < lines.length; i++) {
+    final line = lines[i];
+    final starts = line.trimRight() == '--' ||
+        line == '-- ' ||
+        _attribution.any((r) => r.hasMatch(line)) ||
+        line.trimLeft().startsWith('>') ||
+        RegExp(r'^\s*_{10,}\s*$').hasMatch(line) ||
+        (_outlookHeader.hasMatch(line) && i + 1 < lines.length && _outlookNext.hasMatch(lines[i + 1]));
+    if (starts) return offset;
+    offset += line.length + 1;
+  }
+  return text.length;
+}
+
 // --- masking --------------------------------------------------------------------------------
 
 final _pgp = RegExp(r'-----BEGIN (PGP (MESSAGE|SIGNATURE|PRIVATE KEY BLOCK)|PKCS7|CMS|ENCRYPTED)-----[\s\S]*?(-----END [A-Z0-9 ]+-----|$)');

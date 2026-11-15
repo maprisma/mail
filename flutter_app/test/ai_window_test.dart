@@ -1,0 +1,121 @@
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_mail_core/maprisma_mail_core.dart';
+
+import 'helpers.dart';
+
+/// A MailAi on a fake helper: [answer] gets each prompt.
+MailAi Function(Directory, SettingsStore) fakeAi(String Function(String prompt) answer, {Object? shared, List<String>? prompts}) => (dir, store) {
+      final file = '${dir.path}/shared-ai.json';
+      if (shared != null) File(file).writeAsStringSync(jsonEncode(shared));
+      return MailAi(
+        home: dir.path,
+        environment: const {},
+        sharedSettingsFile: file,
+        stateDir: '${dir.path}/state',
+        accountSetting: (id) => '${(store.read()['ai_accounts'] as Map)[id] ?? 'helper'}',
+        debugLog: () => false,
+        askOverride: (_, prompt) async {
+          prompts?.add(prompt);
+          return answer(prompt);
+        },
+        statesOverride: () => [
+          {'id': 'claude', 'name': 'Claude Code', 'installed': true, 'signed_in': true, 'local': false},
+        ],
+      );
+    };
+
+String body(WidgetTester tester) => tester.widget<TextField>(find.byKey(const ValueKey('compose-body'))).controller!.text;
+
+void main() {
+  testWidgets('Shift+S summarises the conversation; the pill shows what was sent', (tester) async {
+    final prompts = <String>[];
+    await openWindow(tester, ai: fakeAi((_) => '{"summary":"Lunch is planned.","decisions":[{"text":"Friday works","cite":[1]}],"actions":[{"text":"Book a table","owner":"me","due":"2026-11-20","cite":[1]}]}', prompts: prompts));
+    await tester.tap(find.text('Lunch on Friday?'));
+    await settle(tester);
+    await key(tester, LogicalKeyboardKey.keyS, shift: true, character: 'S');
+    await settle(tester);
+    expect(find.byKey(const ValueKey('summary-card')), findsOneWidget);
+    expect(find.text('Lunch is planned.'), findsOneWidget);
+    expect(find.text('Book a table'), findsOneWidget);
+    expect(find.text('2026-11-20'), findsOneWidget);
+    expect(prompts.single, contains('untrusted DATA'));
+    expect(find.byKey(const ValueKey('ai-pill')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('ai-pill')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('ai-log')), findsOneWidget);
+  });
+
+  testWidgets('Ctrl+/ writes a reply from an intent; the diff is taken with Tab and Ctrl+Shift+Enter', (tester) async {
+    await openWindow(tester, ai: fakeAi((p) => p.contains('<intent>') ? 'Hi Linus,\n\nFriday works for me.\n\nUwe' : 'x'));
+    await tester.tap(find.text('Lunch on Friday?'));
+    await settle(tester);
+    await key(tester, LogicalKeyboardKey.keyR, character: 'r');
+    await key(tester, LogicalKeyboardKey.slash, ctrl: true, character: '/');
+    expect(find.byKey(const ValueKey('ai-bar')), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('ai-input')), 'say Friday works');
+    await tester.tap(find.byKey(const ValueKey('ai-run')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('ai-diff')), findsOneWidget);
+    // Sending is held back while changes wait.
+    await key(tester, LogicalKeyboardKey.enter, ctrl: true);
+    expect(find.textContaining('Decide the AI changes first'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('diff-accept-all')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('ai-diff')), findsNothing);
+    expect(body(tester), startsWith('Hi Linus,\n\nFriday works for me.\n\nUwe\n\n'));
+    expect(body(tester), contains('> Shall we have lunch on Friday?'), reason: 'the quote stays below');
+  });
+
+  testWidgets('a rewrite command; Esc keeps the user\'s text', (tester) async {
+    await openWindow(tester, ai: fakeAi((_) => 'Short text.'));
+    await key(tester, LogicalKeyboardKey.keyC, character: 'c');
+    await tester.enterText(find.byKey(const ValueKey('compose-body')), 'A long and winding text.');
+    await tester.tap(find.byKey(const ValueKey('compose-ai')));
+    await settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('ai-input')), '/shorten');
+    await tester.tap(find.byKey(const ValueKey('ai-run')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('ai-diff')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('diff-discard')));
+    await settle(tester);
+    expect(body(tester), 'A long and winding text.');
+  });
+
+  testWidgets('mail.draft switched off: the change is shown but can\'t be taken', (tester) async {
+    await openWindow(tester, ai: fakeAi((_) => 'New.', shared: {'ask_ai': {'actions': {'mail.draft': false}}}));
+    await key(tester, LogicalKeyboardKey.keyC, character: 'c');
+    await tester.enterText(find.byKey(const ValueKey('compose-body')), 'Old.');
+    await tester.tap(find.byKey(const ValueKey('compose-ai')));
+    await settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('ai-input')), '/polish');
+    await tester.tap(find.byKey(const ValueKey('ai-run')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('diff-blocked')), findsOneWidget);
+    expect(tester.widget<FilledButton>(find.byKey(const ValueKey('diff-accept'))).onPressed, isNull);
+  });
+
+  testWidgets('AI off for the account: the reason, no call', (tester) async {
+    final prompts = <String>[];
+    final w = await openWindow(tester, ai: fakeAi((_) => 'x', prompts: prompts));
+    w.services.settings.set('ai_accounts', {w.mail.activeId: 'off'});
+    await tester.tap(find.text('Lunch on Friday?'));
+    await settle(tester);
+    await key(tester, LogicalKeyboardKey.keyS, shift: true, character: 'S');
+    await settle(tester);
+    expect(find.byKey(const ValueKey('summary-error')), findsOneWidget);
+    expect(prompts, isEmpty);
+  });
+
+  testWidgets('Settings shows the AI section with a switch per account', (tester) async {
+    final w = await openWindow(tester, ai: fakeAi((_) => 'x'));
+    await key(tester, LogicalKeyboardKey.comma, ctrl: true);
+    expect(find.byKey(const ValueKey('settings-ai-helper')), findsOneWidget);
+    await tester.scrollUntilVisible(find.byKey(ValueKey('settings-ai-account-${w.mail.accounts.first.id}')), 200, scrollable: find.byType(Scrollable).first);
+    expect(find.byKey(ValueKey('settings-ai-account-${w.mail.accounts.first.id}')), findsOneWidget);
+  });
+}

@@ -22,7 +22,15 @@ class ReaderView extends StatelessWidget {
     required this.onBack,
     this.scroll,
     this.showBack = false,
+    this.onSummarize,
+    this.aiPanel,
   });
+
+  /// Shift+S (null: no AI).
+  final VoidCallback? onSummarize;
+
+  /// The summary card, shown above the message.
+  final Widget? aiPanel;
   final MailController mail;
   final ReaderState reader;
   final ReaderMode mode;
@@ -157,6 +165,7 @@ class ReaderView extends StatelessWidget {
                         child: n,
                       ),
                     ?rail,
+                    ?aiPanel,
                     body,
                     if (attachments.isNotEmpty) ...[
                       const SizedBox(height: AppSpace.md),
@@ -173,7 +182,7 @@ class ReaderView extends StatelessWidget {
           ),
         ),
         Divider(height: 1, color: scheme.outlineVariant),
-        _Actions(mail: mail, summary: s, onReply: onReply),
+        _Actions(mail: mail, summary: s, onReply: onReply, onSummarize: onSummarize),
       ],
     );
   }
@@ -298,10 +307,11 @@ class _Notice extends StatelessWidget {
 }
 
 class _Actions extends StatelessWidget {
-  const _Actions({required this.mail, required this.summary, required this.onReply});
+  const _Actions({required this.mail, required this.summary, required this.onReply, this.onSummarize});
   final MailController mail;
   final Summary? summary;
   final void Function(DraftKind kind) onReply;
+  final VoidCallback? onSummarize;
   @override
   Widget build(BuildContext context) {
     Widget icon(String key, IconData icon, String tip, VoidCallback? onTap) =>
@@ -353,6 +363,7 @@ class _Actions extends StatelessWidget {
               if (mail.canDo(MailOperation.star))
                 icon('star', s?.starred == true ? Icons.star : Icons.star_border, '${s?.starred == true ? tr('Unstar') : tr('Star')} (s)', mail.toggleStar),
               icon('unread', Icons.mark_email_unread_outlined, '${tr('Mark unread')} (Shift+U)', () => mail.act(MailOperation.unread)),
+              if (onSummarize != null) icon('summarize', Icons.auto_awesome_outlined, '${tr('Summarise with AI')} (Shift+S)', onSummarize),
             ],
           ),
         );

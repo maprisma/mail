@@ -26,3 +26,4 @@ export 'src/ai/sanitize.dart';
 export 'src/ai/shared_ai.dart' show sharedAiSettingsFile, readSharedHelper, writeSharedHelper, sharedHelperAuto;
 export 'src/ai/tone.dart';
 export 'src/ai/word_diff.dart';
+export 'src/ai/action_log.dart';

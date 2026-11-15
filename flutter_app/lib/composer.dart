@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 
+import 'ai_widgets.dart';
 import 'app_look.dart';
 import 'labels.dart';
 
@@ -33,6 +36,9 @@ class DraftSession extends ChangeNotifier {
 
   /// The send under way, if any.
   Future<bool>? inFlight;
+
+  /// The AI bar and a pending AI change.
+  final ai = DraftAi();
   late final String _start;
   bool _disposed = false;
 
@@ -88,6 +94,7 @@ class DraftSession extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    ai.dispose();
     for (final c in [to, cc, bcc, subject, body]) {
       c.dispose();
     }
@@ -120,11 +127,21 @@ Future<bool> askDiscard(BuildContext context) async =>
 /// waits); Esc closes an untouched message at once and asks before dropping an edited one.
 /// While it is being sent the fields are read-only, so nothing typed then is lost.
 class Composer extends StatefulWidget {
-  const Composer({super.key, required this.mail, required this.session, required this.onClose, required this.onSend});
+  const Composer({super.key, required this.mail, required this.session, required this.onClose, required this.onSend, this.ai, this.threadIds = const [], this.defaultTone = TonePreset.mine, this.stateHome = ''});
   final MailController mail;
   final DraftSession session;
   final VoidCallback onClose;
   final VoidCallback onSend;
+
+  /// Mail's AI (null: no AI bar).
+  final MailAi? ai;
+
+  /// The conversation the message answers (oldest first), for a reply from an intent.
+  final List<String> threadIds;
+  final TonePreset defaultTone;
+
+  /// XDG_STATE_HOME, for the shared Ask AI log.
+  final String stateHome;
   @override
   State<Composer> createState() => ComposerState();
 }
@@ -161,16 +178,218 @@ class ComposerState extends State<Composer> {
     session.removeListener(_changed);
     toFocus.dispose();
     bodyFocus.dispose();
+    diffFocus.dispose();
     super.dispose();
   }
 
   void send() {
-    if (!session.sending) widget.onSend();
+    if (session.sending) return;
+    if (session.ai.diff != null) {
+      session.problem = tr('Decide the AI changes first: Tab takes one, Esc keeps your text.');
+      session.changed();
+      return;
+    }
+    widget.onSend();
   }
+
+  // --- AI -------------------------------------------------------------------------------------
+  DraftAi get ai => session.ai;
+  bool get isReply => session.draft.kind == DraftKind.reply || session.draft.kind == DraftKind.replyAll;
+
+  /// Ctrl+/: opens the AI bar (or focuses it), a second time closes it.
+  void toggleAiBar() {
+    if (widget.ai == null || session.sending) return;
+    if (ai.barOpen && ai.inputFocus.hasFocus && !ai.running) {
+      closeAiBar();
+      return;
+    }
+    ai.barOpen = true;
+    session.changed();
+    WidgetsBinding.instance.addPostFrameCallback((_) => ai.inputFocus.requestFocus());
+  }
+
+  void closeAiBar() {
+    if (ai.running) return;
+    ai.barOpen = false;
+    ai.error = '';
+    session.changed();
+    bodyFocus.requestFocus();
+  }
+
+  void cancelAi() => widget.ai?.cancel();
+
+  /// Write: the AI writes or rewrites the user's own text; the result comes back as a diff.
+  Future<void> runAi() async {
+    final service = widget.ai;
+    if (service == null || ai.running || ai.diff != null) return;
+    final input = ai.input.text.trim();
+    final parts = splitBody(session.body.text);
+    final own = parts.own;
+    RewriteCommand? command;
+    var free = input;
+    var translateTo = currentLanguage;
+    if (input.startsWith('/')) {
+      final words = input.split(RegExp(r'\s+'));
+      command = rewriteCommandFrom(words.first);
+      if (command == null) {
+        ai.error = trf('Unknown command {0}: use /shorten, /polish, /translate, /bullets, /warmer or /firmer.', [words.first]);
+        session.changed();
+        return;
+      }
+      if (command == RewriteCommand.translate && words.length > 1 && languageEnglishNames.containsKey(words[1].toLowerCase())) translateTo = words[1].toLowerCase();
+      free = '';
+      if (own.isEmpty) {
+        ai.error = tr('Write something first: the commands change your own text.');
+        session.changed();
+        return;
+      }
+    } else if (input.isEmpty) {
+      ai.error = isReply ? tr('Say in a few words what the reply should say.') : tr('Say in a few words what the message should say.');
+      session.changed();
+      return;
+    }
+    ai
+      ..running = true
+      ..error = ''
+      ..errorSettings = false;
+    session.changed();
+    final account = widget.mail.accounts.where((a) => a.id == session.account).firstOrNull;
+    final tone = ai.tone ?? widget.defaultTone;
+    try {
+      String result;
+      if (command == null && (isReply || own.isEmpty)) {
+        result = await service.reply(
+          accountId: session.account,
+          draftKey: session.draft.localId,
+          threadIds: widget.threadIds,
+          open: widget.mail.viewFor,
+          ownAddress: account?.email ?? '',
+          userName: account?.senderName ?? '',
+          intent: input,
+          currentDraft: own,
+          tone: tone,
+        );
+      } else {
+        result = await service.rewrite(accountId: session.account, draftKey: session.draft.localId, draft: own, command: command, freeText: free, tone: tone, translateTo: translateTo);
+      }
+      if (!mounted || session.sending) return;
+      if (result.trim().isEmpty) {
+        ai.error = tr('The AI gave no text back.');
+      } else {
+        final diff = WordDiff.of(own, result);
+        if (diff.unchanged) {
+          ai.error = tr('The AI suggests no changes.');
+        } else {
+          ai
+            ..diff = diff
+            ..gap = own.isEmpty ? (parts.rest.isEmpty ? '' : '\n\n') : parts.gap
+            ..rest = parts.rest
+            ..proposal = newProposalId();
+        }
+      }
+    } on Object catch (e) {
+      final why = aiErrorText(e);
+      ai
+        ..error = why.text
+        ..errorSettings = why.settings;
+    } finally {
+      ai.running = false;
+      session.changed();
+    }
+  }
+
+  bool get draftAllowed => widget.ai?.rules.allows('mail.draft') ?? false;
+
+  void acceptHunk([Hunk? h]) {
+    final d = ai.diff;
+    if (d == null || !draftAllowed) return;
+    (h ?? d.nextOpen)?.accepted = true;
+    _maybeFinish();
+  }
+
+  void keepHunk() {
+    final d = ai.diff;
+    if (d == null) return;
+    d.nextOpen?.accepted = false;
+    _maybeFinish();
+  }
+
+  void acceptAll() {
+    final d = ai.diff;
+    if (d == null || !draftAllowed) return;
+    d.acceptAll();
+    _maybeFinish();
+  }
+
+  /// Esc: the rest stays as the user wrote it (what was taken already stays taken).
+  void discardDiff() {
+    final d = ai.diff;
+    if (d == null) return;
+    d.keepRest();
+    _maybeFinish();
+  }
+
+  void _maybeFinish() {
+    final d = ai.diff;
+    if (d == null) return;
+    if (d.decided) {
+      final taken = d.hunks.where((h) => h.accepted == true).length;
+      if (taken > 0) {
+        // The rules are checked again when the text actually changes.
+        if (!draftAllowed) {
+          ai.diff = null;
+          session.changed();
+          return;
+        }
+        final text = d.result();
+        session.body.text = '$text${text.isEmpty ? '' : ai.gap}${ai.rest}';
+        session.body.selection = TextSelection.collapsed(offset: text.length);
+        appendMailAiLog(widget.stateHome, op: ai.proposal, action: 'mail.draft', target: trf('{0} of {1} changes taken ({2})', [taken, d.hunks.length, session.draft.kind.name]), result: 'done');
+      }
+      ai.diff = null;
+      ai.input.clear();
+      ai.barOpen = false;
+      WidgetsBinding.instance.addPostFrameCallback((_) => bodyFocus.requestFocus());
+    }
+    session.changed();
+  }
+
+  /// The diff's keys; true when handled.
+  KeyEventResult _diffKey(FocusNode _, KeyEvent event) {
+    if (ai.diff == null || (event is! KeyDownEvent && event is! KeyRepeatEvent)) return KeyEventResult.ignored;
+    final keys = HardwareKeyboard.instance;
+    final k = event.logicalKey;
+    if (k == LogicalKeyboardKey.tab && !keys.isShiftPressed) {
+      acceptHunk();
+    } else if (k == LogicalKeyboardKey.backspace || k == LogicalKeyboardKey.delete) {
+      keepHunk();
+    } else if ((k == LogicalKeyboardKey.enter || k == LogicalKeyboardKey.numpadEnter) && keys.isControlPressed && keys.isShiftPressed) {
+      acceptAll();
+    } else if (k == LogicalKeyboardKey.escape) {
+      discardDiff();
+    } else {
+      return KeyEventResult.ignored;
+    }
+    return KeyEventResult.handled;
+  }
+
+  final diffFocus = FocusNode();
 
   /// Esc / Back: an untouched message closes; an edited one asks first; none while it is sent.
   Future<void> close() async {
     if (session.sending) return;
+    if (ai.diff != null) {
+      discardDiff();
+      return;
+    }
+    if (ai.running) {
+      cancelAi();
+      return;
+    }
+    if (ai.barOpen) {
+      closeAiBar();
+      return;
+    }
     if (!dirty) {
       widget.onClose();
       return;
@@ -206,6 +425,7 @@ class ComposerState extends State<Composer> {
       bindings: {
         const SingleActivator(LogicalKeyboardKey.enter, control: true): send,
         const SingleActivator(LogicalKeyboardKey.numpadEnter, control: true): send,
+        const SingleActivator(LogicalKeyboardKey.slash, control: true): toggleAiBar,
       },
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -258,6 +478,33 @@ class ComposerState extends State<Composer> {
                     field('compose-bcc', tr('Bcc'), session.bcc, type: TextInputType.emailAddress),
                   ],
                   field('compose-subject', tr('Subject'), session.subject),
+                  if (widget.ai != null && ai.barOpen && ai.diff == null)
+                    AiBar(
+                      state: ai,
+                      isReply: isReply,
+                      helperName: widget.ai!.running?.helperName ?? tr('the AI'),
+                      onRun: () => unawaited(runAi()),
+                      onCancel: cancelAi,
+                      onClose: closeAiBar,
+                      onTone: (t) {
+                        ai.tone = t;
+                        session.changed();
+                      },
+                    ),
+                  if (ai.diff != null) ...[
+                    DiffBar(diff: ai.diff!, allowed: draftAllowed, onAccept: acceptHunk, onKeep: keepHunk, onAcceptAll: acceptAll, onDiscard: discardDiff),
+                    Focus(
+                      focusNode: diffFocus,
+                      autofocus: true,
+                      onKeyEvent: _diffKey,
+                      child: DiffView(diff: ai.diff!, onTap: (h) => acceptHunk(h)),
+                    ),
+                    if (ai.rest.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(top: AppSpace.sm),
+                        child: Text(ai.rest, maxLines: 6, overflow: TextOverflow.fade, style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+                      ),
+                  ] else
                   TextField(
                     key: const ValueKey('compose-body'),
                     controller: session.body,
@@ -278,6 +525,13 @@ class ComposerState extends State<Composer> {
                 ? null
                 : Text(session.problem, key: const ValueKey('compose-problem'), style: text.bodySmall?.copyWith(color: scheme.error)),
             children: [
+              if (widget.ai != null)
+                TextButton.icon(
+                  key: const ValueKey('compose-ai'),
+                  onPressed: sending || ai.diff != null ? null : toggleAiBar,
+                  icon: const Icon(Icons.auto_awesome, size: 16),
+                  label: Text('${tr('AI')}  Ctrl+/'),
+                ),
               // As omamail's: the bottom Discard leaves at once (Esc and Back ask first).
               TextButton(key: const ValueKey('compose-discard'), onPressed: sending ? null : widget.onClose, child: Text(tr('Discard'))),
               FilledButton.icon(

@@ -668,6 +668,56 @@ final class MailController extends Notifier {
     }
   }
 
+  // --- for the AI ---------------------------------------------------------------------------
+  /// A message's view for the AI (`reader.open`, never marks it read).
+  Future<Map<String, dynamic>> viewFor(String accountId, String id) => api.readerOpen(accountId, id, requestId: api.requestId('ai'));
+
+  /// The open conversation's message ids, oldest first (just the open message without one).
+  List<String> threadIds() {
+    final r = reader;
+    if (r == null) return const [];
+    final ids = [for (final s in r.stops.reversed) asText(s['id'])].where((id) => id.isNotEmpty).toList();
+    return ids.isEmpty ? [r.id] : ids;
+  }
+
+  /// A key for the open conversation (the provider's thread, else its oldest message).
+  String threadKey() {
+    final r = reader;
+    if (r == null) return '';
+    final t = r.summary?.threadId ?? '';
+    return t.isNotEmpty ? 't:$t' : 'm:${threadIds().first}';
+  }
+
+  /// The thread a draft answers: the open conversation when it is that reply's, else none.
+  List<String> threadIdsFor(Draft draft) {
+    if (draft.kind == DraftKind.fresh || draft.kind == DraftKind.forward) return const [];
+    final r = reader;
+    if (r == null) return const [];
+    final s = r.summary;
+    if (s != null && (s.messageId == draft.inReplyTo || (draft.threadId.isNotEmpty && s.threadId == draft.threadId))) return threadIds();
+    return const [];
+  }
+
+  /// The texts of up to [max] of the account's sent messages (for "my tone"; read here, never
+  /// sent anywhere by this).
+  Future<List<String>> sentTexts(String accountId, {int max = 40}) async {
+    final page = await api.mailList(accountId, mailbox: 'sent', limit: max);
+    final out = <String>[];
+    for (final m in asList(page['messages']).take(max)) {
+      final id = asText(asMap(m)['id']);
+      if (id.isEmpty) continue;
+      try {
+        final view = await viewFor(accountId, id);
+        final body = asMap(asMap(view['nativeContent'])['body']);
+        final text = asText(body['text']);
+        if (text.trim().isNotEmpty) out.add(text);
+      } on RpcError {
+        continue;
+      }
+    }
+    return out;
+  }
+
   // --- composing ----------------------------------------------------------------------------
   Draft newDraft() => Draft(accountId: activeId);
 

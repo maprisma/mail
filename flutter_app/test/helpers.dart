@@ -33,7 +33,7 @@ const lightLook = {
   'is_dark': false,
 };
 
-Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Map<String, dynamic> look = darkLook, Size size = const Size(1280, 800), Map<String, Object?> settings = const {}, bool start = true}) async {
+Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Map<String, dynamic> look = darkLook, Size size = const Size(1280, 800), Map<String, Object?> settings = const {}, bool start = true, MailAi Function(Directory dir, SettingsStore store)? ai}) async {
   configureLanguage('en');
   tester.view.physicalSize = size;
   tester.view.devicePixelRatio = 1;
@@ -54,6 +54,8 @@ Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Ma
     }),
     settings: store,
     readLook: () async => look,
+    ai: ai?.call(dir, store),
+    stateHome: '${dir.path}/state-home',
   );
   final w = TestWindow(fake, services, dir);
   await tester.pumpWidget(MailApp(key: UniqueKey(), services: services, look: look, relook: null, screenshots: '${dir.path}/shots'));

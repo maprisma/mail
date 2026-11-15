@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 
+import 'ai_widgets.dart';
 import 'app_look.dart';
 import 'composer.dart';
 import 'help.dart';
@@ -54,6 +55,12 @@ class MailHomeState extends State<MailHome> {
   final readerScroll = ScrollController();
   int _noticeShown = 0;
 
+  /// The summary the user asked for in the open conversation (Shift+S), if any.
+  SummaryRequest? summary;
+  NotifierListenable? _ai;
+  String _lastThread = '';
+  MailAi? get ai => widget.services.ai;
+
   ReaderMode get mode => ReaderMode.values.byName(widget.settings['reader_mode'] as String? ?? 'reading');
 
   @override
@@ -61,6 +68,12 @@ class MailHomeState extends State<MailHome> {
     super.initState();
     HardwareKeyboard.instance.addHandler(_key);
     widget.listenable.addListener(_changed);
+    final a = ai;
+    if (a != null) _ai = NotifierListenable(a)..addListener(_aiChanged);
+  }
+
+  void _aiChanged() {
+    if (mounted) setState(() {});
   }
 
   @override
@@ -68,6 +81,7 @@ class MailHomeState extends State<MailHome> {
     session?.dispose();
     HardwareKeyboard.instance.removeHandler(_key);
     widget.listenable.removeListener(_changed);
+    _ai?.dispose();
     search.dispose();
     searchFocus.dispose();
     readerScroll.dispose();
@@ -75,6 +89,16 @@ class MailHomeState extends State<MailHome> {
   }
 
   void _changed() {
+    // Another conversation: its summary is another one (a running one is cancelled).
+    final thread = mail.reader == null ? '' : mail.threadKey();
+    if (thread != _lastThread) {
+      _lastThread = thread;
+      ai?.threadChanged(thread.isEmpty ? null : thread);
+      final cached = thread.isEmpty || mail.reader!.loading ? null : ai?.cachedSummary(thread, mail.threadIds().last);
+      summary = cached == null ? null : (SummaryRequest(thread, mail.threadIds())
+        ..result = cached
+        ..running = false);
+    }
     final n = mail.notice;
     if (n != null && n.serial != _noticeShown && mounted) {
       _noticeShown = n.serial;
@@ -236,6 +260,29 @@ class MailHomeState extends State<MailHome> {
     if (chosen != null) await mail.moveTo(chosen);
   }
 
+  /// Shift+S: the open conversation's summary (cached per thread and latest message).
+  Future<void> summarize({bool refresh = false}) async {
+    final service = ai;
+    final r = mail.reader;
+    final account = mail.account;
+    if (service == null || r == null || r.loading || account == null) return;
+    final key = mail.threadKey();
+    final ids = mail.threadIds();
+    final req = SummaryRequest(key, ids);
+    setState(() => summary = req);
+    try {
+      req.result = await service.summarize(accountId: account.id, threadKey: key, ids: ids, open: mail.viewFor, ownAddress: account.email, refresh: refresh);
+    } on Object catch (e) {
+      final why = aiErrorText(e);
+      req
+        ..error = why.text.isEmpty ? tr('Cancelled.') : why.text
+        ..settingsLink = why.settings;
+    } finally {
+      req.running = false;
+      if (mounted && identical(summary, req)) setState(() {});
+    }
+  }
+
   void openSettings() => setState(() {
         page = SidePage.settings;
       });
@@ -309,7 +356,9 @@ class MailHomeState extends State<MailHome> {
       return true;
     }
     if (shift) {
-      if (key == LogicalKeyboardKey.keyI) {
+      if (key == LogicalKeyboardKey.keyS && reading) {
+        unawaited(summarize());
+      } else if (key == LogicalKeyboardKey.keyI) {
         unawaited(mail.act(MailOperation.read));
       } else if (key == LogicalKeyboardKey.keyU) {
         unawaited(mail.act(MailOperation.unread));
@@ -467,7 +516,17 @@ class MailHomeState extends State<MailHome> {
   Widget _content(LayoutMode layout) {
     final d = session;
     if (d != null) {
-      return Composer(key: composer, mail: mail, session: d, onClose: closeComposer, onSend: () => unawaited(sendDraft()));
+      return Composer(
+        key: composer,
+        mail: mail,
+        session: d,
+        onClose: closeComposer,
+        onSend: () => unawaited(sendDraft()),
+        ai: ai,
+        threadIds: mail.threadIdsFor(d.draft),
+        defaultTone: tonePresetFrom(widget.settings['ai_tone']),
+        stateHome: widget.services.stateHome,
+      );
     }
     final r = mail.reader;
     if (r != null) {
@@ -480,11 +539,28 @@ class MailHomeState extends State<MailHome> {
         onLink: openLink,
         onReply: (k) => unawaited(reply(k)),
         onBack: mail.closeReader,
+        onSummarize: ai == null ? null : () => unawaited(summarize()),
+        aiPanel: _summaryCard(),
         scroll: readerScroll,
         showBack: layout == LayoutMode.compact,
       );
     }
     return _blankSlate();
+  }
+
+  Widget? _summaryCard() {
+    final req = summary;
+    if (req == null || req.threadKey != mail.threadKey()) return null;
+    final helper = ai?.running?.helperName ?? ai?.log.where((e) => e.kind == AiKind.summary).firstOrNull?.helperName ?? tr('the AI');
+    return SummaryCard(
+      key: ValueKey('summary-${req.threadKey}'),
+      request: req,
+      helperName: helper,
+      onCancel: () => ai?.cancel(),
+      onRetry: () => unawaited(summarize(refresh: true)),
+      onClose: () => setState(() => summary = null),
+      onCite: (id) => unawaited(mail.open(id, true)),
+    );
   }
 
   Widget _blankSlate() {
@@ -587,9 +663,9 @@ class MailHomeState extends State<MailHome> {
       if (queued > 0) trf('{0} waiting to be sent', [queued]),
     ].join('  ·  ');
     final hints = session != null
-        ? [('Ctrl+Enter', tr('send')), ('Esc', tr('close'))]
+        ? [('Ctrl+Enter', tr('send')), if (ai != null) ('Ctrl+/', tr('AI')), ('Esc', tr('close'))]
         : mail.reader != null
-            ? [('j/k', tr('next')), ('u', tr('list')), ('r', tr('reply')), ('e', tr('archive')), ('d', tr('trash')), ('?', tr('keys'))]
+            ? [('j/k', tr('next')), ('u', tr('list')), ('r', tr('reply')), if (ai != null) ('Shift+S', tr('summary')), ('e', tr('archive')), ('d', tr('trash')), ('?', tr('keys'))]
             : [('j/k', tr('move')), ('o', tr('open')), ('e', tr('archive')), ('d', tr('trash')), ('x', tr('select')), ('c', tr('compose')), ('?', tr('keys'))];
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.xs),
@@ -604,6 +680,7 @@ class MailHomeState extends State<MailHome> {
               onPressed: () => setState(() => sidebarHidden = !sidebarHidden),
               icon: const Icon(Icons.view_sidebar_outlined),
             ),
+          if (ai != null) AiPill(ai: ai!),
           Expanded(child: Text(left, key: const ValueKey('status-left'), maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodySmall?.copyWith(color: error != null ? scheme.error : scheme.onSurfaceVariant))),
           if (layout != LayoutMode.compact)
             Flexible(
