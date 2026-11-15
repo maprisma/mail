@@ -970,6 +970,12 @@ final class AskRunner {
         includeParentEnvironment: false,
       );
       final proc = process;
+      // A cancel while it was starting (no process to kill yet): the prompt never goes to it.
+      if (_cancelled) {
+        _killGroup(proc);
+        await proc.exitCode;
+        throw AskError('cancelled');
+      }
       final out = BytesBuilder(copy: false);
       var errTail = <int>[];
       var errBytes = 0;

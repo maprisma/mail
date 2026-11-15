@@ -42,6 +42,9 @@ class DraftSession extends ChangeNotifier {
   late final String _start;
   bool _disposed = false;
 
+  /// Closed (the message was sent or dropped): late AI answers are dropped.
+  bool get closed => _disposed;
+
   String _snapshot() => [to.text, cc.text, bcc.text, subject.text, body.text, account].join('\u0000');
 
   /// Something would be lost by closing it.
@@ -221,6 +224,9 @@ class ComposerState extends State<Composer> {
   /// Write: the AI writes or rewrites the user's own text; the result comes back as a diff.
   Future<void> runAi() async {
     final service = widget.ai;
+    // The session, not this widget: Settings may replace the composer while the AI writes.
+    final session = this.session;
+    final ai = session.ai;
     if (service == null || ai.running || ai.diff != null) return;
     final input = ai.input.text.trim();
     final parts = splitBody(session.body.text);
@@ -273,7 +279,7 @@ class ComposerState extends State<Composer> {
       } else {
         result = await service.rewrite(accountId: session.account, draftKey: session.draft.localId, draft: own, command: command, freeText: free, tone: tone, translateTo: translateTo);
       }
-      if (!mounted || session.sending) return;
+      if (session.closed || session.sending) return;
       if (session.body.text != before) {
         ai.error = tr('The text changed meanwhile: ask again.');
       } else if (result.trim().isEmpty) {
@@ -297,8 +303,10 @@ class ComposerState extends State<Composer> {
         ..error = why.text
         ..errorSettings = why.settings;
     } finally {
-      ai.running = false;
-      session.changed();
+      if (!session.closed) {
+        ai.running = false;
+        session.changed();
+      }
     }
   }
 

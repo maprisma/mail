@@ -146,4 +146,33 @@ void main() {
     await settle(tester);
     expect(find.byKey(const ValueKey('ai-diff')), findsOneWidget);
   });
+
+  testWidgets('Codex round 2: the answer arrives after a visit to Settings', (tester) async {
+    await openWindow(tester, ai: (dir, store) => MailAi(
+          home: dir.path,
+          environment: const {},
+          sharedSettingsFile: '${dir.path}/none.json',
+          stateDir: '${dir.path}/state',
+          accountSetting: (_) => 'helper',
+          debugLog: () => false,
+          askOverride: (_, _) => Future<String>.delayed(const Duration(milliseconds: 500), () => 'Changed.'),
+          statesOverride: () => [
+            {'id': 'claude', 'name': 'Claude Code', 'installed': true, 'signed_in': true, 'local': false},
+          ],
+        ));
+    await key(tester, LogicalKeyboardKey.keyC, character: 'c');
+    await tester.enterText(find.byKey(const ValueKey('compose-body')), 'Mine.');
+    await tester.tap(find.byKey(const ValueKey('compose-ai')));
+    await settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('ai-input')), '/polish');
+    await tester.tap(find.byKey(const ValueKey('ai-run')));
+    await tester.pump();
+    await key(tester, LogicalKeyboardKey.comma, ctrl: true);
+    expect(find.byKey(const ValueKey('settings-page')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('settings-back')));
+    await settle(tester);
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 600)));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('ai-diff')), findsOneWidget);
+  });
 }
