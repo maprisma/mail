@@ -19,7 +19,7 @@ const ispdbXml = '''<?xml version="1.0"?>
     </incomingServer>
     <outgoingServer type="smtp">
       <hostname>smtp.example.net</hostname><port>587</port><socketType>STARTTLS</socketType>
-      <username>%EMAILADDRESS%</username><authentication>password-cleartext</authentication>
+      <username>%EMAILLOCALPART%</username><authentication>password-cleartext</authentication>
     </outgoingServer>
   </emailProvider>
 </clientConfig>''';
@@ -61,6 +61,27 @@ void main() {
     expect(f.smtpPort, 587);
     expect(f.smtpStartTls, isTrue);
     expect(f.providerName, 'Example & Co Mail');
+  });
+
+  test('Codex review: different IMAP and SMTP user names are refused (omamail has one)', () {
+    final two = ispdbXml.replaceFirst('<username>%EMAILLOCALPART%</username><authentication>password-cleartext</authentication>\n    </outgoingServer>', '<username>%EMAILADDRESS%</username><authentication>password-cleartext</authentication>\n    </outgoingServer>');
+    expect(two, isNot(ispdbXml));
+    expect(parseAutoconfig(two, 'ada@example.net', FoundBy.ispdb), isNull);
+  });
+
+  test('Codex review: DNS answers must echo our question and own their records', () {
+    final good = mxAnswer(7, 'example.org', [(10, 'mx.example.org')]);
+    expect(parseDnsAnswer(good, 7, 15, name: 'example.org'), [[10, 'mx.example.org']]);
+    expect(parseDnsAnswer(good, 7, 15, name: 'other.org'), isNull, reason: 'another question');
+    expect(parseDnsAnswer(good, 7, 33, name: 'example.org'), isNull, reason: 'another type');
+    final truncated = Uint8List.fromList(good)..[2] |= 0x02;
+    expect(parseDnsAnswer(truncated, 7, 15, name: 'example.org'), isNull);
+    final chaos = Uint8List.fromList(good);
+    final rr = chaos.length - 18 - 12; // rdata: pref 2 + name 16; before it name ptr, type, class, ttl, rdlen
+    chaos[rr + 4] = 0; chaos[rr + 5] = 3; // class CH
+    expect(parseDnsAnswer(chaos, 7, 15, name: 'example.org'), isEmpty);
+    expect(const FoundServers(by: FoundBy.srv, imapHost: 'mail.evil.example', smtpHost: 'mail.evil.example').needsConfirm('a@srv.example'), isTrue);
+    expect(const FoundServers(by: FoundBy.srv, imapHost: 'mail.srv.example', smtpHost: 'smtp.srv.example').needsConfirm('a@srv.example'), isFalse);
   });
 
   test('servers omamail would talk to the wrong way are refused', () {

@@ -46,6 +46,12 @@ class SetupPageState extends State<SetupPage> {
   /// What the lookup by address found ('' = nothing or not looked up), and its generation.
   String found = '';
   bool looking = false;
+
+  /// The address the shown servers were looked up for ('' = not from a lookup), whether they
+  /// need the user's OK (found through plain DNS outside the address's domain), and whether the
+  /// user changed a server field by hand (a lookup then never overwrites it).
+  String _foundFor = '';
+  bool _foundNeedsConfirm = false, _serversEdited = false, _applying = false;
   int _lookup = 0;
   Timer? _lookupTimer;
 
@@ -71,6 +77,9 @@ class SetupPageState extends State<SetupPage> {
     super.initState();
     _apply(preset);
     email.addListener(_guess);
+    for (final c in [imapHost, imapPort, smtpHost, smtpPort, user]) {
+      c.addListener(_serverTyped);
+    }
     try {
       microsoftClient.text = widget.setup.clients.microsoftClientId;
     } on Object {
@@ -94,12 +103,19 @@ class SetupPageState extends State<SetupPage> {
 
   void _apply(AccountPreset p) {
     preset = p;
+    _applying = true;
     imapHost.text = p.imapHost;
     imapPort.text = '${p.imapPort}';
     smtpHost.text = p.smtpHost;
     smtpPort.text = '${p.smtpPort}';
     jmapServer.text = p.jmapServer;
+    _applying = false;
+    _serversEdited = false;
     advanced = p.id == 'imap' || p.id == 'jmap';
+  }
+
+  void _serverTyped() {
+    if (!_applying) _serversEdited = true;
   }
 
   void _choose(AccountPreset p) => setState(() {
@@ -108,6 +124,8 @@ class SetupPageState extends State<SetupPage> {
         _lookup++;
         looking = false;
         found = '';
+        _foundFor = '';
+        _foundNeedsConfirm = false;
         _apply(p);
         problem = '';
       });
@@ -115,6 +133,21 @@ class SetupPageState extends State<SetupPage> {
   /// Typing an address of a known provider picks its preset (until one is chosen by hand).
   void _guess() {
     if (_presetChosen || busy) return;
+    // Another address: what was found for the old one never goes with it.
+    if (_foundFor.isNotEmpty && email.text.trim().toLowerCase() != _foundFor) {
+      final keepTyped = _serversEdited;
+      setState(() {
+        _foundFor = '';
+        _foundNeedsConfirm = false;
+        found = '';
+        if (!keepTyped) {
+          _apply(presetById('imap'));
+          _applying = true;
+          user.clear();
+          _applying = false;
+        }
+      });
+    }
     final p = presetForAddress(email.text);
     if (p != null) {
       _lookupTimer?.cancel();
@@ -131,7 +164,11 @@ class SetupPageState extends State<SetupPage> {
     // Another domain: look its servers up once typing pauses.
     _lookupTimer?.cancel();
     final address = email.text.trim();
-    if (!validEmail(address)) return;
+    if (!validEmail(address)) {
+      if (looking) setState(() => looking = false);
+      _lookup++;
+      return;
+    }
     _lookupTimer = Timer(const Duration(milliseconds: 700), () => unawaited(_findServers(address)));
   }
 
@@ -150,7 +187,10 @@ class SetupPageState extends State<SetupPage> {
       looking = false;
       if (f == null) {
         found = tr('No settings found for this address: enter the servers below.');
-        _apply(presetById('imap'));
+        if (!_serversEdited) {
+          _apply(presetById('imap'));
+          advanced = true;
+        }
         return;
       }
       switch (f.hint) {
@@ -162,13 +202,21 @@ class SetupPageState extends State<SetupPage> {
           microsoftWork = true;
           found = trf('{0} is at Microsoft 365: sign in with Microsoft (work or school account).', [domainOf(address)]);
         case SignInHint.none:
+          if (_serversEdited) {
+            found = tr('Servers were found, but you changed them by hand: yours stay.');
+            return;
+          }
           _apply(presetById('imap'));
+          _applying = true;
           imapHost.text = f.imapHost;
           imapPort.text = '${f.imapPort}';
           smtpHost.text = f.smtpHost;
           smtpPort.text = '${f.smtpPort}';
           user.text = f.username.toLowerCase() == address.toLowerCase() ? '' : f.username;
-          advanced = false;
+          _applying = false;
+          _foundFor = address.toLowerCase();
+          _foundNeedsConfirm = f.needsConfirm(address);
+          advanced = _foundNeedsConfirm;
           final from = switch (f.by) {
             FoundBy.provider => tr('the provider\'s own settings'),
             FoundBy.ispdb => tr('Thunderbird\'s provider list'),
@@ -210,6 +258,26 @@ class SetupPageState extends State<SetupPage> {
         return _signInMicrosoft();
       case AccountKind.imap || AccountKind.jmap:
         break;
+    }
+    if (looking) {
+      setState(() => problem = tr('Wait a moment: the mail servers are still being looked up.'));
+      return;
+    }
+    if (_foundNeedsConfirm && _foundFor == email.text.trim().toLowerCase() && !_serversEdited) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (context) => AlertDialog(
+          key: const ValueKey('setup-confirm-servers'),
+          title: Text(tr('Use these servers?')),
+          content: Text(trf('They were found in DNS records and are not at {0}: IMAP {1}, SMTP {2}. Your password goes to them. Use them only if your provider names them.', [domainOf(email.text), imapHost.text.trim(), smtpHost.text.trim()])),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tr('Cancel'))),
+            FilledButton(key: const ValueKey('setup-confirm-servers-ok'), onPressed: () => Navigator.pop(context, true), child: Text(tr('Use them'))),
+          ],
+        ),
+      );
+      if (ok != true || !mounted) return;
+      _foundNeedsConfirm = false;
     }
     final form = AccountForm(
       kind: preset.kind,

@@ -56,6 +56,15 @@ final class FoundServers {
   final SignInHint hint;
   final AccountPreset? preset;
 
+  /// Servers outside the address's own domain found through plain DNS (MX host or SRV): DNS is
+  /// not authenticated, so the user confirms them before a password goes there.
+  bool needsConfirm(String address) {
+    if (by != FoundBy.srv && by != FoundBy.mx) return false;
+    final d = domainOf(address);
+    bool own(String h) => h == d || h.endsWith('.$d');
+    return hint == SignInHint.none && !(own(imapHost) && own(smtpHost));
+  }
+
   bool get hasServers => kind == AccountKind.jmap ? jmapServer.isNotEmpty : imapHost.isNotEmpty && smtpHost.isNotEmpty;
 }
 
@@ -133,6 +142,8 @@ FoundServers? parseAutoconfig(String xml, String address, FoundBy by) {
   final imap = pick('imap', 'incomingServer');
   final smtp = pick('smtp', 'outgoingServer');
   if (imap == null || smtp == null) return null;
+  // omamail has one user name for both: a config with two different ones can't send.
+  if (imap.user.toLowerCase() != smtp.user.toLowerCase()) return null;
   return FoundServers(
     by: by,
     imapHost: imap.host,
@@ -202,31 +213,44 @@ Uint8List dnsQuery(int id, String name, int type) {
 
 /// The answers of a DNS response to query [id] of [type]: MX as (preference, host), SRV as
 /// (priority, weight, port, target) packed into a record; null when malformed or not ours.
-List<List<Object>>? parseDnsAnswer(Uint8List m, int id, int type) {
+/// A response must echo exactly our question ([name], [type], class IN), be a response (QR), not
+/// truncated, and only records owned by [name] (or by a CNAME target of it, in order) of class IN
+/// count; names inside a record must end within its RDATA.
+List<List<Object>>? parseDnsAnswer(Uint8List m, int id, int type, {String? name}) {
   if (m.length < 12 || (m[0] << 8 | m[1]) != id || m[2] & 0x80 == 0) return null;
+  if (m[2] & 0x02 != 0) return null; // truncated: not trusted
   if (m[3] & 0x0f != 0) return const []; // NXDOMAIN, SERVFAIL, …: no records
   final qd = m[4] << 8 | m[5], an = m[6] << 8 | m[7];
+  if (qd != 1) return null;
   var pos = 12;
-  for (var i = 0; i < qd; i++) {
-    final n = _readName(m, pos);
-    if (n == null) return null;
-    pos = n.$2 + 4;
-  }
+  final q = _readName(m, pos);
+  if (q == null || q.$2 + 4 > m.length) return null;
+  pos = q.$2;
+  final qtype = m[pos] << 8 | m[pos + 1], qclass = m[pos + 2] << 8 | m[pos + 3];
+  final asked = (name ?? q.$1).toLowerCase().replaceFirst(RegExp(r'\.$'), '');
+  if (q.$1 != asked || qtype != type || qclass != 1) return null;
+  pos += 4;
+  final owners = {asked};
   final out = <List<Object>>[];
   for (var i = 0; i < an && i < 64; i++) {
     final n = _readName(m, pos);
     if (n == null || n.$2 + 10 > m.length) return null;
     pos = n.$2;
     final t = m[pos] << 8 | m[pos + 1];
+    final cls = m[pos + 2] << 8 | m[pos + 3];
     final rdlen = m[pos + 8] << 8 | m[pos + 9];
     final rd = pos + 10;
     if (rd + rdlen > m.length) return null;
-    if (t == type && type == 15 && rdlen >= 3) {
+    final ours = cls == 1 && owners.contains(n.$1);
+    if (ours && t == 5) {
+      final target = _readName(m, rd);
+      if (target != null && target.$2 <= rd + rdlen) owners.add(target.$1);
+    } else if (ours && t == type && type == 15 && rdlen >= 3) {
       final host = _readName(m, rd + 2);
-      if (host != null) out.add([m[rd] << 8 | m[rd + 1], host.$1]);
-    } else if (t == type && type == 33 && rdlen >= 7) {
+      if (host != null && host.$2 <= rd + rdlen) out.add([m[rd] << 8 | m[rd + 1], host.$1]);
+    } else if (ours && t == type && type == 33 && rdlen >= 7) {
       final target = _readName(m, rd + 6);
-      if (target != null) out.add([m[rd] << 8 | m[rd + 1], m[rd + 2] << 8 | m[rd + 3], m[rd + 4] << 8 | m[rd + 5], target.$1]);
+      if (target != null && target.$2 <= rd + rdlen) out.add([m[rd] << 8 | m[rd + 1], m[rd + 2] << 8 | m[rd + 3], m[rd + 4] << 8 | m[rd + 5], target.$1]);
     }
     pos = rd + rdlen;
   }
@@ -248,8 +272,8 @@ Future<List<List<Object>>> systemDns(String name, int type, {Duration timeout = 
       socket.listen((e) {
         if (e != RawSocketEvent.read || answer.isCompleted) return;
         final d = socket!.receive();
-        if (d == null || d.address != server) return;
-        final parsed = parseDnsAnswer(d.data, id, type);
+        if (d == null || d.address != server || d.port != 53) return;
+        final parsed = parseDnsAnswer(d.data, id, type, name: name);
         if (parsed != null) answer.complete(parsed);
       });
       final r = await answer.future.timeout(timeout, onTimeout: () => null);

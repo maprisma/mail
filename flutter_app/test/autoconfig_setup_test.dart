@@ -45,4 +45,30 @@ void main() {
     expect(find.byKey(const ValueKey('setup-found')), findsOneWidget);
     expect(page(tester).imapHost.text, '');
   });
+
+  testWidgets('Codex review: another address drops the servers found for the old one', (tester) async {
+    await openWindow(tester, backend: empty());
+    SetupPageState.lookup = (a) async => a.endsWith('example.net') ? const FoundServers(by: FoundBy.ispdb, imapHost: 'imap.example.net', smtpHost: 'smtp.example.net') : null;
+    await typeAddress(tester, 'ada@example.net');
+    expect(page(tester).imapHost.text, 'imap.example.net');
+    await tester.enterText(find.byKey(const ValueKey('setup-email')), 'ada@other.example');
+    await tester.pump();
+    expect(page(tester).imapHost.text, '', reason: 'at once, before the next lookup');
+  });
+
+  testWidgets('Codex review: a late lookup never overwrites servers typed by hand', (tester) async {
+    await openWindow(tester, backend: empty());
+    SetupPageState.lookup = (a) async {
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+      return const FoundServers(by: FoundBy.ispdb, imapHost: 'imap.example.net', smtpHost: 'smtp.example.net');
+    };
+    await tester.enterText(find.byKey(const ValueKey('setup-email')), 'ada@example.net');
+    await tester.pump(const Duration(milliseconds: 710)); // the lookup has started, not finished
+    expect(find.byKey(const ValueKey('setup-looking')), findsOneWidget);
+    page(tester).imapHost.text = 'mine.example.net';
+    await tester.pump(const Duration(milliseconds: 100));
+    await settle(tester);
+    expect(page(tester).imapHost.text, 'mine.example.net');
+    expect(find.textContaining('yours stay'), findsOneWidget);
+  });
 }
