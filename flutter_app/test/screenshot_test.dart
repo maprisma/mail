@@ -72,4 +72,30 @@ void main() {
     await settle(tester);
     await saveShot(tester, 'light-12-setup-imap');
   });
+
+  testWidgets('shots: Google and Microsoft sign-in', (tester) async {
+    final fake = FakeMailBackend()
+      ..googlePendingPolls = 100000
+      ..microsoftPendingPolls = 100000;
+    await openWindow(tester, backend: fake, size: const Size(1100, 1500));
+    await tester.tap(find.byKey(const ValueKey('preset-google')));
+    await settle(tester);
+    await saveShot(tester, 'dark-13-setup-google');
+    await tester.tap(find.byKey(const ValueKey('preset-microsoft')));
+    await settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('setup-email')), 'robin@outlook.com');
+    await tester.enterText(find.byKey(const ValueKey('setup-ms-client')), '0a1b2c3d-1111-2222-3333-444455556666');
+    await tester.tap(find.byKey(const ValueKey('setup-add')));
+    for (var i = 0; i < 4; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 2)));
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+    expect(find.byKey(const ValueKey('setup-device-code')), findsOneWidget);
+    await saveShot(tester, 'dark-14-setup-microsoft-code');
+    await tester.tap(find.byKey(const ValueKey('setup-cancel-signin')));
+    for (var i = 0; i < 4; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 2)));
+      await tester.pump(const Duration(milliseconds: 60));
+    }
+  });
 }

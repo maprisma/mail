@@ -18,7 +18,11 @@ final class MailServices {
     this.backendVersion = '',
     this.ai,
     this.stateHome = '',
+    this.openUrl,
   });
+
+  /// Opens a link in the browser (null: xdg-open; tests record it).
+  final void Function(String url)? openUrl;
 
   /// Mail's AI (null: no AI in this window, e.g. tests that don't need it).
   final MailAi? ai;
@@ -84,7 +88,11 @@ final class MailServices {
       ai: ai,
       stateHome: p.dirname(where.state),
       mail: mail,
-      setup: AccountSetup(api, clearRegistry: (stillCurrent) => clearRegistryFile(where.backendConfig, stillCurrent)),
+      setup: AccountSetup(
+        api,
+        clearRegistry: (stillCurrent) => clearRegistryFile(where.backendConfig, stillCurrent),
+        clients: FileOAuthClientStore(backendConfig: where.backendConfig, settings: store),
+      ),
       settings: store,
       readLook: () => desktopLook(LookContext()),
       backend: backend,

@@ -191,6 +191,53 @@ final class MailApi {
         'secret': secret,
       }, const Duration(seconds: 60));
 
+  /// Signs in to an IMAP server with [settings] and an OAuth access token (XOAUTH2), once.
+  Future<void> imapVerifyOAuth(Map<String, Object?> settings, String accessToken) =>
+      _map('imap.request', {'settings': settings, 'credential': accessToken, 'oauth': true, 'folder': 'INBOX', 'commands': ['NOOP']}, const Duration(seconds: 40));
+
+  // --- OAuth (omamail's src/auth: Google loopback flow, Microsoft forms, refresh tokens) ------------
+  /// Starts a Google sign-in: the backend listens on 127.0.0.1:[port] for the browser's callback
+  /// (PKCE and state stay in it). {id, url}: open url in the browser, then [authPoll] id.
+  Future<Map<String, dynamic>> authBegin({required String clientId, required String clientSecret, required int port, required List<String> scopes, String loginHint = ''}) =>
+      _map('auth.begin', {'clientId': clientId, 'clientSecret': clientSecret, 'port': port, 'scopes': scopes, 'loginHint': loginHint});
+
+  /// {pending: true}, or the finished flow once: {status, body (the token answer without the
+  /// refresh token, which the backend stored under the profile's address), profile}.
+  Future<Map<String, dynamic>> authPoll(String id) => _map('auth.poll', {'id': id});
+
+  /// Ends a running Google flow (its listener closes).
+  Future<void> authCancel(String id) => _map('auth.cancel', {'id': id});
+
+  /// A form POST to Microsoft's fixed token or device-code endpoint of [tenant]: {status, body}.
+  Future<Map<String, dynamic>> authForm({required String provider, required String endpoint, required String body, String? tenant}) =>
+      _map('auth.form', {'provider': provider, 'endpoint': endpoint, 'tenant': ?tenant, 'body': body}, const Duration(seconds: 30));
+
+  /// A fresh Outlook access token for [resource] (mail or graph) from the stored refresh token:
+  /// {access_token, expires_in, scope}; `auth_consent_required` when Graph needs its consent.
+  Future<Map<String, dynamic>> authToken(String accountId, {String resource = 'mail'}) =>
+      _map('auth.token', {'provider': 'outlook', 'accountId': accountId, 'resource': resource}, const Duration(seconds: 30));
+
+  /// Stores an Outlook refresh token (the account must be saved with this [clientId]).
+  Future<Map<String, dynamic>> authStore(String accountId, String clientId, String token) =>
+      _map('auth.store', {'accountId': accountId, 'clientId': clientId, 'token': token});
+
+  /// Deletes an Outlook refresh token (the account must still be saved with this [clientId]).
+  Future<Map<String, dynamic>> authClear(String accountId, String clientId) => _map('auth.clear', {'accountId': accountId, 'clientId': clientId});
+
+  /// Forgets the cached Outlook access tokens of [accountId].
+  Future<void> authInvalidate(String accountId) => _map('auth.invalidate', {'accountId': accountId});
+
+  /// Forgets the cached Gmail access token of [accountId].
+  Future<void> gmailInvalidate(String accountId) => _map('gmail.invalidate', {'accountId': accountId});
+
+  /// {found, secret} of an OAuth refresh token (kind google-refresh-token or outlook-refresh-token).
+  Future<Map<String, dynamic>> oauthTokenGet(String kind, String accountId, String clientId) =>
+      _map('credentials.get', {'kind': kind, 'accountId': accountId, 'clientId': clientId});
+  Future<void> oauthTokenPut(String kind, String accountId, String clientId, String token) =>
+      _map('credentials.put', {'kind': kind, 'accountId': accountId, 'clientId': clientId, 'secret': token});
+  Future<void> oauthTokenDelete(String kind, String accountId, String clientId) =>
+      _map('credentials.delete', {'kind': kind, 'accountId': accountId, 'clientId': clientId});
+
   Future<void> cacheBodyClear(String accountId) => _map('cache.bodyClear', {'accountId': accountId});
 }
 

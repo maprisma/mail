@@ -1,15 +1,23 @@
-/// Adding and removing accounts: the Dart port of omamail's ImapAuth.qml / JmapAuth.qml and
-/// Accounts.js registry handling. The password is checked by using it (an IMAP NOOP, or JMAP
-/// session discovery), then written to the Secret Service through `credentials.put`, and the
-/// server settings (never secrets) go into the backend's accounts.json via `accounts.save`.
+/// Adding and removing accounts: the Dart port of omamail's ImapAuth.qml / JmapAuth.qml,
+/// AuthManager.qml / OutlookAuth.qml (sign-in orchestration) and Accounts.js registry handling.
+/// The password is checked by using it (an IMAP NOOP, or JMAP session discovery), then written
+/// to the Secret Service through `credentials.put`, and the server settings (never secrets) go
+/// into the backend's accounts.json via `accounts.save`. Google and Microsoft sign in in the
+/// browser instead (oauth.dart): their refresh tokens go to the keyring through the backend.
 library;
+
+import 'dart:async';
+import 'dart:convert';
 
 import 'api.dart';
 import 'models.dart';
+import 'oauth.dart';
 import 'registry_lock.dart';
 import 'rpc/client.dart';
 
-enum AccountKind { imap, jmap }
+/// imap/jmap: a password. google: the Gmail API with the user's own Google OAuth client.
+/// microsoft: Outlook.com, Hotmail and Microsoft 365 by Microsoft's device-code sign-in.
+enum AccountKind { imap, jmap, google, microsoft }
 
 /// A ready-made server setup.
 final class AccountPreset {
@@ -42,12 +50,13 @@ final class AccountPreset {
   final List<String> domains;
 }
 
-/// The presets of step 1 (docs/proposal.md): Gmail by app password over IMAP, iCloud,
-/// Fastmail by JMAP, t-online, and any IMAP or JMAP server.
+/// The presets (docs/proposal.md): Gmail by app password over IMAP (the easy way), Google by
+/// OAuth (the Gmail API), Microsoft by OAuth, iCloud, Fastmail by JMAP, t-online, and any IMAP
+/// or JMAP server.
 const accountPresets = <AccountPreset>[
   AccountPreset(
     id: 'gmail',
-    name: 'Gmail',
+    name: 'Gmail with app password (IMAP)',
     kind: AccountKind.imap,
     imapHost: 'imap.gmail.com',
     smtpHost: 'smtp.gmail.com',
@@ -55,6 +64,13 @@ const accountPresets = <AccountPreset>[
     helpUrl: 'https://myaccount.google.com/apppasswords',
     helpText: 'Gmail needs 2-Step Verification and an app password (16 letters) made for this app; your Google password does not work here.',
     domains: ['gmail.com', 'googlemail.com'],
+  ),
+  AccountPreset(id: 'google', name: 'Google (Gmail)', kind: AccountKind.google),
+  AccountPreset(
+    id: 'microsoft',
+    name: 'Microsoft (Outlook, Hotmail, Microsoft 365)',
+    kind: AccountKind.microsoft,
+    domains: ['outlook.com', 'hotmail.com', 'live.com', 'msn.com', 'outlook.de', 'hotmail.de', 'live.de'],
   ),
   AccountPreset(
     id: 'icloud',
@@ -93,7 +109,7 @@ const accountPresets = <AccountPreset>[
   AccountPreset(id: 'jmap', name: 'JMAP', kind: AccountKind.jmap, passwordName: 'App password or API token'),
 ];
 
-AccountPreset presetById(String id) => accountPresets.firstWhere((p) => p.id == id, orElse: () => accountPresets[4]);
+AccountPreset presetById(String id) => accountPresets.firstWhere((p) => p.id == id, orElse: () => accountPresets.firstWhere((p) => p.id == 'imap'));
 
 /// The preset an address suggests (by domain), or null.
 AccountPreset? presetForAddress(String address) {
@@ -171,9 +187,54 @@ Map<String, Object?> imapSettings(AccountForm form) => {
       'insecure': _isLoopback(form.imapHost),
     };
 
+/// A browser sign-in while it runs: what the page shows ([stage], the device [code]) and its
+/// Cancel. Cancelling ends the backend's flow (`auth.cancel` for Google; Microsoft's device code
+/// simply stops being polled) and the sign-in throws `SetupProblem('cancelled')`.
+final class SignInFlow {
+  SignInFlow({this.onChange});
+  final void Function()? onChange;
+
+  /// starting · browser (Google: waiting for the browser) · code (Microsoft: a code to enter) ·
+  /// checking (the mailbox is tried) · saving · graph (the second Microsoft code).
+  String stage = 'starting';
+
+  /// The page the browser was sent to (shown, so it can be opened again).
+  String url = '';
+
+  /// Microsoft: the code on screen.
+  DeviceCode? code;
+
+  final _cancelled = Completer<void>();
+  bool get cancelled => _cancelled.isCompleted;
+  Future<void> get whenCancelled => _cancelled.future;
+
+  void cancel() {
+    if (!_cancelled.isCompleted) _cancelled.complete();
+    onChange?.call();
+  }
+
+  void _show(String next, {String? url, DeviceCode? code}) {
+    stage = next;
+    if (url != null) this.url = url;
+    this.code = code;
+    onChange?.call();
+  }
+}
+
+/// What a Microsoft sign-in left: the account's id, and why Microsoft Graph is not allowed yet
+/// ('' = fine or not asked for). The account works for reading either way.
+typedef MicrosoftAdded = ({String id, String graphProblem});
+
 final class AccountSetup {
-  AccountSetup(this.api, {this.clearRegistry});
+  AccountSetup(this.api, {this.clearRegistry, OAuthClientStore? clients, this.pause = _pause}) : clients = clients ?? MemoryOAuthClientStore();
   final MailApi api;
+
+  /// The Google clients and the last Microsoft client ID (FileOAuthClientStore in the app).
+  final OAuthClientStore clients;
+
+  /// How a sign-in waits between polls (tests: at once).
+  final Future<void> Function(Duration) pause;
+  static Future<void> _pause(Duration d) => Future<void>.delayed(d);
 
   /// Deletes the backend's registry file of this app, for removing the last account: under
   /// omamail's registry lock and only when `stillCurrent()` (asked under the lock) is true, as
@@ -257,6 +318,301 @@ final class AccountSetup {
     return id;
   }
 
+  // --- Google (Gmail API) -------------------------------------------------------------------------
+
+  /// Signs in to Google in the browser with the user's own [client] and saves the Gmail account;
+  /// returns its id (the address Google names). The backend runs the loopback callback, checks
+  /// the grant's permissions and the profile's address, and stores the refresh token in the
+  /// keyring before it answers (omamail's src/auth/callback.rs); the client goes into omamail's
+  /// credentials.json (0600), the account (no secret) into the registry.
+  /// Throws [SetupProblem]: `google_client_invalid`, `cancelled`, `google_port_busy`,
+  /// `google_failed`, `google_missing_scope`, `google_offline_missing`, `google_client_refused`,
+  /// `signin_declined`, `signin_timeout`, `keyring_unavailable`, `client_save_failed`, plus the
+  /// registry's `accounts_busy`, `save_failed`.
+  Future<String> addGoogle({
+    required GoogleClient client,
+    required SignInFlow flow,
+    required void Function(String url) openBrowser,
+    String loginHint = '',
+    String senderName = '',
+    String label = '',
+  }) async {
+    if (!validGoogleClientId(client.clientId)) throw SetupProblem('google_client_invalid');
+    final hint = validEmail(loginHint.trim()) ? loginHint.trim() : '';
+    Map<String, dynamic>? begun;
+    for (var port = googleLoopbackPort; port < googleLoopbackPort + 10 && begun == null; port++) {
+      _stopIfCancelled(flow);
+      try {
+        begun = await api.authBegin(clientId: client.clientId, clientSecret: client.clientSecret, port: port, scopes: googleScopes, loginHint: hint);
+      } on RpcError catch (e) {
+        if (e.message == 'auth_port_unavailable') continue;
+        throw SetupProblem(_invalid(e) ? 'google_client_invalid' : 'google_failed');
+      }
+    }
+    if (begun == null) throw SetupProblem('google_port_busy');
+    final flowId = asText(begun['id']);
+    final url = asText(begun['url']);
+    if (flowId.isEmpty || !url.startsWith('https://accounts.google.com/')) {
+      if (flowId.isNotEmpty) await _quietly(() => api.authCancel(flowId));
+      throw SetupProblem('google_failed');
+    }
+    Map<String, dynamic> done;
+    try {
+      if (flow.cancelled) throw SetupProblem('cancelled');
+      flow._show('browser', url: url);
+      openBrowser(url);
+      final started = DateTime.now();
+      while (true) {
+        await _wait(flow, const Duration(milliseconds: 500));
+        // omamail's backend gives up after 180 s itself (auth_timeout); this is the backstop.
+        if (DateTime.now().difference(started) > const Duration(seconds: 200)) throw SetupProblem('signin_timeout');
+        final Map<String, dynamic> answer;
+        try {
+          answer = await api.authPoll(flowId);
+        } on RpcError catch (e) {
+          throw SetupProblem(switch (e.message) {
+            'auth_missing_scope' => 'google_missing_scope',
+            'auth_keyring_failed' => 'keyring_unavailable',
+            'auth_offline_access_missing' => 'google_offline_missing',
+            'auth_timeout' => 'signin_timeout',
+            'auth_cancelled' || 'auth_flow_missing' => 'cancelled',
+            _ => 'google_failed',
+          });
+        }
+        if (answer['pending'] == true) continue;
+        done = answer;
+        break;
+      }
+    } on SetupProblem catch (p) {
+      if (p.code == 'cancelled' || p.code == 'signin_timeout') await _quietly(() => api.authCancel(flowId));
+      rethrow;
+    }
+    final status = done['status'] is int ? done['status'] as int : 0;
+    if (status != 200) {
+      final error = asText(asMap(_jsonOrNull(asText(done['body'])))['error']);
+      throw SetupProblem(switch (error) {
+        'invalid_client' || 'unauthorized_client' => 'google_client_refused',
+        'access_denied' => 'signin_declined',
+        _ => 'google_failed',
+      });
+    }
+    final email = asText(asMap(done['profile'])['emailAddress']).trim();
+    if (!validEmail(email)) throw SetupProblem('google_failed');
+    flow._show('saving');
+    final id = email.toLowerCase();
+    final existed = (await entries()).any((a) => a['id'] == id);
+    try {
+      clients.saveGoogleClient(id, client);
+    } on Object {
+      if (!existed) await _quietly(() => api.oauthTokenDelete('google-refresh-token', id, client.clientId));
+      throw SetupProblem('client_save_failed');
+    }
+    final entry = <String, Object?>{'provider': 'gmail', 'email': email, 'clientId': client.clientId};
+    if (label.trim().isNotEmpty) entry['label'] = label.trim();
+    if (senderName.trim().isNotEmpty) entry['senderName'] = senderName.trim();
+    try {
+      await _edit((accounts) {
+        final i = accounts.indexWhere((a) => _idOf(a) == id);
+        if (i >= 0) {
+          accounts[i] = {...accounts[i], ...entry};
+        } else {
+          accounts.add(entry);
+        }
+      }, activeId: id);
+    } on Object {
+      // A new account that could not be saved leaves no refresh token behind (an account
+      // signed in again keeps its new, working one).
+      if (!existed) await _quietly(() => api.oauthTokenDelete('google-refresh-token', id, client.clientId));
+      rethrow;
+    }
+    // A cached token of an earlier grant (the same address signed in again) goes.
+    await _quietly(() => api.gmailInvalidate(id));
+    return id;
+  }
+
+  // --- Microsoft (Outlook.com, Hotmail, Microsoft 365) ------------------------------------------
+
+  /// Signs in to Microsoft by device code: [flow] shows the code (and the browser is sent to
+  /// Microsoft's page), the token is polled, the mailbox is tried by IMAP (XOAUTH2), then the
+  /// account is saved and its refresh token stored through the backend (`auth.store`, which
+  /// needs the saved entry). With [graphSend] (work or school only) Microsoft Graph is tried
+  /// next, and a second code asks for its consent when Microsoft wants one. A Graph refusal
+  /// does not undo the account: it comes back as `graphProblem`.
+  /// Throws [SetupProblem]: `email_invalid`, `microsoft_client_invalid`, `cancelled`, the
+  /// `microsoft_*` codes of [microsoftProblem], `microsoft_unreachable`, `microsoft_code_expired`,
+  /// `microsoft_missing_scope`, `microsoft_offline_missing`, `microsoft_imap_refused`,
+  /// `server_unreachable`, `keyring_unavailable`, `accounts_busy`, `save_failed`.
+  Future<MicrosoftAdded> addMicrosoft({
+    required String email,
+    required String clientId,
+    required SignInFlow flow,
+    required void Function(String url) openBrowser,
+    bool work = false,
+    bool graphSend = false,
+    String senderName = '',
+    String label = '',
+  }) async {
+    final address = email.trim();
+    if (!validEmail(address)) throw SetupProblem('email_invalid');
+    final client = clientId.trim().toLowerCase();
+    if (!validMicrosoftClientId(client)) throw SetupProblem('microsoft_client_invalid');
+    final tenant = microsoftTenant(work: work);
+    final mail = await _deviceSignIn(flow, openBrowser, client, tenant, microsoftScopes, graph: false);
+    final missing = missingMailScopes(mail.scope);
+    if (missing.isNotEmpty) throw SetupProblem('microsoft_missing_scope');
+    if (mail.refreshToken.isEmpty) throw SetupProblem('microsoft_offline_missing');
+    flow._show('checking');
+    final settings = outlookSettings(address, work: work, graphSend: graphSend);
+    try {
+      await api.imapVerifyOAuth(settings, mail.accessToken);
+    } on RpcError catch (e) {
+      throw SetupProblem(e.message == 'mail_auth_failed' ? 'microsoft_imap_refused' : (e.message == 'mail_tls_failed' ? 'tls_failed' : 'server_unreachable'));
+    }
+    _stopIfCancelled(flow);
+    flow._show('saving');
+    final id = 'outlook:${address.toLowerCase()}';
+    final entry = <String, Object?>{'provider': 'outlook', 'email': address, 'clientId': client, 'imap': settings};
+    if (label.trim().isNotEmpty) entry['label'] = label.trim();
+    if (senderName.trim().isNotEmpty) entry['senderName'] = senderName.trim();
+    final read = await api.accountsRead();
+    final before = [for (final a in asList(asMap(read['registry'])['accounts'])) if (a is Map && _idOf(Map<String, dynamic>.from(a)) == id) Map<String, dynamic>.from(a)].firstOrNull;
+    // The token stored for this address and client before (an account added again, or
+    // omamail's shared entry): put back when storing the new one fails.
+    Map<String, dynamic> oldToken = const {};
+    try {
+      oldToken = await api.oauthTokenGet('outlook-refresh-token', id, client);
+    } on RpcError {
+      // none, or no keyring (auth.store will say so)
+    }
+    await _edit((accounts) {
+      final i = accounts.indexWhere((a) => _idOf(a) == id);
+      if (i >= 0) {
+        accounts[i] = {...accounts[i], ...entry};
+      } else {
+        accounts.add(entry);
+      }
+    }, activeId: id);
+    try {
+      final stored = await api.authStore(id, client, mail.refreshToken);
+      if (stored['saved'] != true) throw RpcError(-32000, 'auth_keyring_failed', 'auth.store');
+    } on RpcError {
+      // The settings go back to what they were (or away), so no account is left signed out.
+      try {
+        await _edit((accounts) {
+          final i = accounts.indexWhere((a) => _idOf(a) == id);
+          if (i < 0) return;
+          if (before != null) {
+            accounts[i] = before;
+          } else {
+            accounts.removeAt(i);
+          }
+        }, released: before == null ? [id] : const []);
+        if (oldToken['found'] == true && asText(oldToken['secret']).isNotEmpty) {
+          await _quietly(() => api.oauthTokenPut('outlook-refresh-token', id, client, asText(oldToken['secret'])));
+        }
+      } on Object {
+        // the registry changed meanwhile: nothing more can be done
+      }
+      throw SetupProblem('keyring_unavailable');
+    }
+    await _quietly(() => api.authInvalidate(id));
+    clients.microsoftClientId = client;
+    var graphProblem = '';
+    if (work && graphSend) graphProblem = await _allowGraph(flow, openBrowser, id, address, client, tenant, mail.idToken);
+    return (id: id, graphProblem: graphProblem);
+  }
+
+  /// Microsoft Graph for [id]: a token for it from the stored refresh token, else (consent
+  /// missing) a second code with Graph's scopes, entered as the same account. '' when Graph
+  /// works, else the problem code.
+  Future<String> _allowGraph(SignInFlow flow, void Function(String url) openBrowser, String id, String email, String client, String tenant, String mailIdToken) async {
+    flow._show('checking');
+    try {
+      final token = await api.authToken(id, resource: 'graph');
+      if (scopeListed(asText(token['scope']), microsoftGraphScopes.first)) return '';
+    } on RpcError catch (e) {
+      if (e.message != 'auth_consent_required') return 'graph_unchecked';
+    }
+    final MicrosoftToken graph;
+    try {
+      graph = await _deviceSignIn(flow, openBrowser, client, tenant, microsoftGraphSignInScopes, graph: true);
+    } on SetupProblem catch (p) {
+      return p.code == 'cancelled' ? 'graph_cancelled' : p.code;
+    }
+    if (!sameMicrosoftAccount(graph.idToken, email, microsoftAccountKey(mailIdToken))) return 'graph_other_account';
+    if (!scopeListed(graph.scope, microsoftGraphScopes.first)) return 'graph_missing_scope';
+    if (graph.refreshToken.isNotEmpty) {
+      try {
+        await api.authStore(id, client, graph.refreshToken);
+      } on RpcError {
+        return 'keyring_unavailable';
+      }
+    }
+    await _quietly(() => api.authInvalidate(id));
+    return '';
+  }
+
+  /// One device-code sign-in: the code, the browser, polling until Microsoft answers.
+  Future<MicrosoftToken> _deviceSignIn(SignInFlow flow, void Function(String url) openBrowser, String client, String tenant, List<String> scopes, {required bool graph}) async {
+    _stopIfCancelled(flow);
+    flow._show(graph ? 'graph' : 'starting');
+    final DeviceCode code;
+    try {
+      final answer = await api.authForm(provider: 'outlook', endpoint: 'device', tenant: tenant, body: deviceAuthorizationBody(client, scopes));
+      code = parseDeviceResponse(answer['status'] is int ? answer['status'] as int : 0, asText(answer['body']), graph: graph);
+    } on RpcError catch (e) {
+      throw SetupProblem(_invalid(e) ? 'microsoft_client_invalid' : 'microsoft_unreachable');
+    }
+    _stopIfCancelled(flow);
+    flow._show(graph ? 'graph' : 'code', url: code.verificationUri, code: code);
+    openBrowser(code.verificationUri);
+    final expires = DateTime.now().add(Duration(seconds: code.expiresIn));
+    var interval = code.interval;
+    while (true) {
+      await _wait(flow, Duration(seconds: interval));
+      if (DateTime.now().isAfter(expires)) throw SetupProblem('microsoft_code_expired');
+      final MicrosoftToken token;
+      try {
+        final answer = await api.authForm(provider: 'outlook', endpoint: 'token', tenant: tenant, body: deviceTokenBody(client, code.deviceCode));
+        token = parseTokenResponse(answer['status'] is int ? answer['status'] as int : 0, asText(answer['body']));
+      } on RpcError catch (e) {
+        // A lost answer while polling: ask again (the code stays valid until it expires).
+        if (e.message == 'auth_transport_failed' || e.message == 'auth_timeout' || e.message == 'rpc_timeout') continue;
+        throw SetupProblem('microsoft_unreachable');
+      }
+      _stopIfCancelled(flow);
+      if (token.pending) {
+        if (token.slowDown) interval += 5;
+        continue;
+      }
+      if (!token.ok) throw SetupProblem(token.problem);
+      flow._show(graph ? 'graph' : 'checking');
+      return token;
+    }
+  }
+
+  /// A refused parameter: JSON-RPC's -32602 from the backend (the fake says invalid_params).
+  static bool _invalid(RpcError e) => e.code == -32602 || e.message == 'invalid_params';
+
+  static void _stopIfCancelled(SignInFlow flow) {
+    if (flow.cancelled) throw SetupProblem('cancelled');
+  }
+
+  /// Waits [d] or until [flow] is cancelled (then throws `cancelled`).
+  Future<void> _wait(SignInFlow flow, Duration d) async {
+    _stopIfCancelled(flow);
+    await Future.any([pause(d), flow.whenCancelled]);
+    _stopIfCancelled(flow);
+  }
+
+  static Object? _jsonOrNull(String text) {
+    try {
+      return jsonDecode(text);
+    } on FormatException {
+      return null;
+    }
+  }
+
   /// Changes the sender name and label of [id].
   Future<void> rename(String id, {String? label, String? senderName}) => _edit((accounts) {
         for (final a in accounts) {
@@ -270,26 +626,40 @@ final class AccountSetup {
   Future<void> activate(String id) => _edit((_) {}, activeId: id);
 
   /// Removes [id] from the registry and stops its checks. Its keyring entry is deleted only
-  /// with [deleteSecret]: omamail itself reads the same entry (see docs/architecture.md).
+  /// with [deleteSecret]: omamail itself reads the same entry (see docs/architecture.md). For
+  /// Gmail and Outlook that is the refresh token (Outlook's `auth.clear` needs the saved entry,
+  /// so it runs before the entry goes).
   Future<void> remove(String id, {required bool deleteSecret}) async {
-    await _edit((accounts) => accounts.removeWhere((a) => _idOf(a) == id), released: [id]);
-    try {
-      await api.mailUnwatch(id);
-    } on RpcError {
-      // not watched
+    final entry = (await entries()).where((a) => a['id'] == id).firstOrNull ?? const <String, dynamic>{};
+    final provider = asText(entry['provider']).isEmpty ? (id.contains(':') ? id.substring(0, id.indexOf(':')) : 'gmail') : asText(entry['provider']).toLowerCase();
+    final clientId = provider == 'gmail' ? (asText(entry['clientId']).isNotEmpty ? asText(entry['clientId']) : clients.googleClient(id)?.clientId ?? '') : asText(entry['clientId']);
+    var tokenCleared = false;
+    if (provider == 'outlook') {
+      await _quietly(() => api.authInvalidate(id));
+      if (deleteSecret && clientId.isNotEmpty) tokenCleared = await _quietly(() => api.authClear(id, clientId));
     }
+    await _edit((accounts) => accounts.removeWhere((a) => _idOf(a) == id), released: [id]);
+    await _quietly(() => api.mailUnwatch(id));
+    if (provider == 'gmail') await _quietly(() => api.gmailInvalidate(id));
     if (deleteSecret) {
-      final kind = id.startsWith('jmap:') ? 'jmap-secret' : 'imap-password';
-      try {
-        await api.credentialsDelete(kind, id);
-      } on RpcError {
-        // already gone, or no keyring: nothing more to do
+      if (provider == 'gmail' || provider == 'outlook') {
+        if (clientId.isNotEmpty && !tokenCleared) {
+          await _quietly(() => api.oauthTokenDelete(provider == 'gmail' ? 'google-refresh-token' : 'outlook-refresh-token', id, clientId));
+        }
+      } else {
+        await _quietly(() => api.credentialsDelete(id.startsWith('jmap:') ? 'jmap-secret' : 'imap-password', id));
       }
     }
+    await _quietly(() => api.cacheBodyClear(id));
+  }
+
+  /// Runs [call]; an RpcError (not watched, already gone, no keyring) is no failure here.
+  static Future<bool> _quietly(Future<Object?> Function() call) async {
     try {
-      await api.cacheBodyClear(id);
+      await call();
+      return true;
     } on RpcError {
-      // nothing cached
+      return false;
     }
   }
 

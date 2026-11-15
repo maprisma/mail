@@ -49,6 +49,9 @@ class MailHomeState extends State<MailHome> {
   bool sidebarHidden = false;
   /// A fresh key per draft: a new message never inherits the last one's fields.
   var composer = GlobalKey<ComposerState>();
+
+  /// The setup page (Esc stops a browser sign-in on it first).
+  final setupPage = GlobalKey<SetupPageState>();
   bool _closing = false;
   final search = TextEditingController();
   final searchFocus = FocusNode();
@@ -115,9 +118,10 @@ class MailHomeState extends State<MailHome> {
 
   // --- Esc / Back --------------------------------------------------------------------------
   /// Something above the list is open: Esc goes back to it first.
-  bool get hasSidePage => page != SidePage.none || session != null || mail.reader != null || mail.query.isNotEmpty || mail.checked.isNotEmpty;
+  bool get hasSidePage => (setupPage.currentState?.signingIn ?? false) || page != SidePage.none || session != null || mail.reader != null || mail.query.isNotEmpty || mail.checked.isNotEmpty;
 
   void back() {
+    if (setupPage.currentState?.cancelSignIn() ?? false) return;
     if (page != SidePage.none && session != null) {
       // Settings or setup over a message being written: back to it.
       if (page == SidePage.setup && mail.accounts.isEmpty) return;
@@ -435,7 +439,7 @@ class MailHomeState extends State<MailHome> {
     if (firstRun || page == SidePage.setup) {
       return Scaffold(
         body: SetupPage(
-          key: const ValueKey('setup-page'),
+          key: setupPage,
           setup: widget.services.setup,
           openUrl: widget.openUrl,
           onBack: firstRun ? null : () => setState(() => page = SidePage.none),

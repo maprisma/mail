@@ -29,8 +29,8 @@ IconData mailboxIcon(String key, {bool on = false}) => switch (key) {
 String providerName(String id) => switch (id) {
       'imap' => 'IMAP',
       'jmap' => 'JMAP',
-      'gmail' => 'Gmail',
-      'outlook' => 'Outlook',
+      'gmail' => 'Google (Gmail)',
+      'outlook' => 'Microsoft (Outlook)',
       'hey' => 'HEY',
       _ => id,
     };
@@ -47,6 +47,12 @@ String errorText(String code) => switch (code) {
       'backend_api_mismatch' || 'backend_protocol_mismatch' || 'backend_not_omamail' => tr('The mail backend has the wrong version.'),
       'backend_unavailable' || 'backend_exited' || 'backend_handshake_failed' || 'backend_start_failed' => tr('The mail backend is not running.'),
       'rpc_timeout' => tr('The server took too long to answer.'),
+      'auth_signed_out' || 'gmail_token_missing' || 'gmail_token_invalid' || 'gmail_unauthorized' || 'gmail_invalid_token' =>
+        tr('The sign-in has expired or was withdrawn. Remove the account and add it again.'),
+      'gmail_client_unreadable' || 'gmail_client_missing' || 'gmail_client_invalid' || 'gmail_client_permissions' => tr('The Google client of this account is missing. Add the account again.'),
+      'auth_keyring_failed' || 'gmail_keyring_failed' => tr('The keyring is not available. Unlock it and try again.'),
+      'auth_consent_required' => tr('Microsoft Graph is not allowed for this account yet. Add the account again to allow it.'),
+      'outlook_send_failed' => tr('Microsoft Graph did not take the message.'),
       _ => trf('Something went wrong ({0}).', [code]),
     };
 
@@ -92,7 +98,42 @@ String setupProblemText(String code) => switch (code) {
       'keyring_unavailable' => tr('The password could not be saved in the keyring. Unlock the keyring and try again.'),
       'accounts_busy' => tr('The account list is busy. Try again.'),
       'form_invalid' => tr('Some of the settings are not valid.'),
+      'cancelled' => tr('Sign-in cancelled.'),
+      'signin_declined' => tr('The sign-in was declined in the browser.'),
+      'signin_timeout' => tr('The sign-in took too long. Try again.'),
+      'google_client_missing' => tr('Paste your Google client: the downloaded JSON, its file path, or the client ID and secret.'),
+      'google_client_unreadable' => tr('That file could not be read.'),
+      'google_client_json_invalid' => tr('That is not valid JSON.'),
+      'google_client_web' => tr('That is a “Web application” client. Create one of type “Desktop app”.'),
+      'google_client_invalid' => tr('No Google client ID found (it ends in .apps.googleusercontent.com).'),
+      'google_port_busy' => tr('The sign-in could not wait for the browser: ports 9481 to 9490 on this computer are taken.'),
+      'google_missing_scope' => tr('Google did not grant every permission. Sign in again and leave every box ticked.'),
+      'google_offline_missing' => tr('Google gave no lasting sign-in. Sign in again.'),
+      'google_client_refused' => tr('Google refused this client. Check the client ID and secret (a “Desktop app” client).'),
+      'google_failed' => tr('Google sign-in failed. Try again.'),
+      'client_save_failed' => tr('The Google client could not be saved in its private file.'),
+      'microsoft_client_invalid' => tr('Enter the Application (client) ID of your Microsoft app (like 0a1b2c3d-…).'),
+      'microsoft_unreachable' => tr('Microsoft did not answer. Check the connection and try again.'),
+      'microsoft_code_expired' => tr('The code expired. Sign in again.'),
+      'microsoft_public_client_off' => tr('Microsoft refused the app: set “Allow public client flows” to Yes under Authentication in the app registration.'),
+      'microsoft_client_unknown' => tr('Microsoft does not know this Application (client) ID here. Check it; for Microsoft 365 the app must be registered in your organisation (or for any organisation).'),
+      'microsoft_account_type' => tr('The app registration does not accept this kind of account. Check its supported account types and the “Work or school account” switch.'),
+      'microsoft_client_refused' => tr('Microsoft refused this app. Check the client ID and that public client flows are on.'),
+      'microsoft_scope_refused' => tr('Microsoft refused the permissions asked for. Check the app’s API permissions.'),
+      'microsoft_missing_scope' => tr('Microsoft did not grant IMAP and SMTP access. Check the app’s permissions and sign in again.'),
+      'microsoft_offline_missing' => tr('Microsoft gave no lasting sign-in (offline_access). Check the app’s permissions.'),
+      'microsoft_imap_refused' => tr('Microsoft signed you in, but the mailbox refused IMAP. In Outlook.com turn on Settings › Mail › Forwarding and IMAP › “Let devices and apps use IMAP”, then try again. At work, IMAP may be off for your account.'),
+      'microsoft_failed' => tr('Microsoft sign-in failed. Try again.'),
       _ => tr('The account could not be saved.'),
+    };
+
+/// Why Microsoft Graph is not allowed yet (after a Microsoft sign-in).
+String graphProblemText(String code) => switch (code) {
+      'graph_unchecked' => tr('Microsoft Graph could not be checked.'),
+      'graph_cancelled' => tr('The second code (Microsoft Graph) was cancelled.'),
+      'graph_other_account' => tr('The second code was entered with another Microsoft account.'),
+      'graph_missing_scope' => tr('Microsoft did not grant Mail.Send for Microsoft Graph. Add it to the app registration (at work an administrator may have to approve it).'),
+      _ => setupProblemText(code),
     };
 
 /// What a [SendProblem] says.

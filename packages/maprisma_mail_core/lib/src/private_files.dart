@@ -23,6 +23,10 @@ final _read = _libc
     .lookupFunction<IntPtr Function(Int32, Pointer<Uint8>, IntPtr), int Function(int, Pointer<Uint8>, int)>('read');
 final _write = _libc
     .lookupFunction<IntPtr Function(Int32, Pointer<Uint8>, IntPtr), int Function(int, Pointer<Uint8>, int)>('write');
+final _renameAt = _libc.lookupFunction<
+  Int32 Function(Int32, Pointer<Uint8>, Int32, Pointer<Uint8>),
+  int Function(int, Pointer<Uint8>, int, Pointer<Uint8>)
+>('renameat');
 final _close = _libc.lookupFunction<Int32 Function(Int32), int Function(int)>('close');
 final _fsync = _libc.lookupFunction<Int32 Function(Int32), int Function(int)>('fsync');
 final _mkdir = _libc.lookupFunction<Int32 Function(Pointer<Uint8>, Uint32), int Function(Pointer<Uint8>, int)>('mkdir');
@@ -231,6 +235,26 @@ final class PrivateFolder {
       }
     } finally {
       _free(cName.cast());
+    }
+  }
+
+  /// Replaces [name] (or makes it) with [bytes] at once: a new private file (0600) written in
+  /// full beside it, then renamed over it inside this folder. Readers see the old or the new
+  /// file, never a half-written one; a link of that name is replaced, never followed.
+  void replace(String name, List<int> bytes) {
+    _plain(name);
+    final temp = '.$name.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp';
+    writeNew(temp, bytes);
+    final from = _text(temp), to = _text(name);
+    try {
+      if (_renameAt(_fd, from, _fd, to) != 0) {
+        final error = _lastError();
+        _unlinkAt(_fd, from, 0);
+        throw FileSystemException('rename', '$path/$name', error);
+      }
+    } finally {
+      _free(from.cast());
+      _free(to.cast());
     }
   }
 
