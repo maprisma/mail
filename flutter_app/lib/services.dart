@@ -78,6 +78,8 @@ final class MailServices {
       accountSetting: (id) => '${(store.read()['ai_accounts'] as Map)[id] ?? 'helper'}',
       debugLog: () => store.read()['ai_debug_log'] == true,
     )..pruneDebugLog();
+    // The debug log keeps 24 hours also while Mail stays open without new AI calls.
+    Timer.periodic(const Duration(minutes: 15), (_) => ai.pruneDebugLog());
     return MailServices(
       ai: ai,
       stateHome: p.dirname(where.state),

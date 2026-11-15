@@ -96,8 +96,15 @@ final class MailAi extends Notifier {
   final log = <AiLogEntry>[];
   static const logMax = 50;
 
-  /// The running job: its kind and key (thread or draft), else null.
-  ({AiKind kind, String key, String helperName})? running;
+  _Job? _job;
+
+  /// The running job: its kind and key (thread or draft) and its helper ('' while it is still
+  /// being prepared), else null.
+  ({AiKind kind, String key, String helperName})? get running {
+    final j = _job;
+    return j == null ? null : (kind: j.kind, key: j.key, helperName: j.helperName);
+  }
+
   String lastError = '';
   ({AiKind kind, String key})? lastErrorFor;
 
@@ -146,53 +153,84 @@ final class MailAi extends Notifier {
 
   bool isRunning(AiKind kind, String key) => running?.kind == kind && running?.key == key;
 
+  /// Stops the job, also while it is still being prepared (nothing is sent then).
   void cancel() {
-    if (running == null) return;
+    final j = _job;
+    if (j == null) return;
+    j.cancelled = true;
     runner.cancel();
   }
 
-  /// Cancels a running summary that isn't about [threadKey] (another thread was opened).
+  /// Cancels a summary that isn't about [threadKey] (another thread was opened).
   void threadChanged(String? threadKey) {
-    final r = running;
-    if (r != null && r.kind == AiKind.summary && r.key != threadKey) cancel();
+    final j = _job;
+    if (j != null && j.kind == AiKind.summary && j.key != threadKey) cancel();
   }
 
-  Future<String> _run(AiKind kind, String key, String accountId, String prompt) async {
-    if (running != null) throw AiUnavailable(tr('Another AI request is still running.'));
-    final helper = await helperFor(accountId);
-    final entry = AiLogEntry(kind: kind, helperId: helper.id, helperName: helper.name, accountId: accountId, prompt: prompt, local: helper.local);
-    log.insert(0, entry);
-    if (log.length > logMax) log.removeRange(logMax, log.length);
-    running = (kind: kind, key: key, helperName: helper.name);
+  /// Takes the one job slot at once (before any await), or refuses.
+  _Job _begin(AiKind kind, String key) {
+    if (_job != null) throw AiUnavailable(tr('Another AI request is still running.'));
+    final j = _job = _Job(kind, key);
     lastError = '';
     lastErrorFor = null;
     notify();
+    return j;
+  }
+
+  void _end(_Job j) {
+    if (!identical(_job, j)) return;
+    _job = null;
+    notify();
+  }
+
+  static void _check(_Job j) {
+    if (j.cancelled) throw AskError('cancelled');
+  }
+
+  Future<ReadyHelper> _helper(_Job j, String accountId) async {
+    final h = await helperFor(accountId);
+    _check(j);
+    j.helperName = h.name;
+    notify();
+    return h;
+  }
+
+  /// Sends [prompt] (the last check for a cancel comes right before).
+  Future<String> _ask(_Job j, ReadyHelper helper, String accountId, String prompt) async {
+    _check(j);
+    final entry = AiLogEntry(kind: j.kind, helperId: helper.id, helperName: helper.name, accountId: accountId, prompt: prompt, local: helper.local);
+    log.insert(0, entry);
+    if (log.length > logMax) log.removeRange(logMax, log.length);
+    notify();
     try {
       final answer = askOverride != null ? await askOverride!(helper.id, prompt) : await runner.run(helper.id, prompt);
+      _check(j);
       entry
         ..result = 'done'
         ..answerBytes = utf8.encode(answer).length;
       return answer;
     } on AskError catch (e) {
-      entry.result = e.message == 'cancelled' ? 'cancelled' : 'failed';
-      if (e.message != 'cancelled') {
+      entry.result = e.message == 'cancelled' || j.cancelled ? 'cancelled' : 'failed';
+      if (entry.result == 'failed') {
         lastError = e.message;
-        lastErrorFor = (kind: kind, key: key);
+        lastErrorFor = (kind: j.kind, key: j.key);
       }
       rethrow;
     } finally {
-      running = null;
       _writeDebug(entry);
-      notify();
     }
   }
 
+  /// The newest 12 of [ids] (oldest first): the messages a prompt numbers #1… .
+  static List<String> promptIds(List<String> ids) => ids.length > 12 ? ids.sublist(ids.length - 12) : ids;
+
   /// The messages of a thread as the AI sees them ([ids] oldest first; at most the newest 12).
-  Future<List<AiMessage>> threadMessages(String accountId, List<String> ids, OpenView open, {required String ownAddress}) async {
-    final take = ids.length > 12 ? ids.sublist(ids.length - 12) : ids;
+  Future<List<AiMessage>> threadMessages(String accountId, List<String> ids, OpenView open, {required String ownAddress, void Function()? check}) async {
+    final take = promptIds(ids);
     final out = <AiMessage>[];
     for (var i = 0; i < take.length; i++) {
       final view = await open(accountId, take[i]);
+      check?.call();
       final s = view['nativeSummary'] is Map ? Map<String, dynamic>.from(view['nativeSummary'] as Map) : const <String, dynamic>{};
       final from = s['from'] is Map ? s['from'] as Map : const {};
       final email = '${from['email'] ?? ''}';
@@ -210,8 +248,8 @@ final class MailAi extends Notifier {
     return out;
   }
 
-  /// S: the summary of a thread (cached per thread and latest message). Throws [AskError] or
-  /// [AiUnavailable].
+  /// Shift+S: the summary of a thread (cached per thread and latest message); its [ThreadSummary.ids]
+  /// are the messages its #n cite. Throws [AskError] or [AiUnavailable].
   Future<ThreadSummary> summarize({
     required String accountId,
     required String threadKey,
@@ -222,21 +260,25 @@ final class MailAi extends Notifier {
   }) async {
     final cacheKey = '$threadKey|${ids.last}';
     if (!refresh && _summaries.containsKey(cacheKey)) return _summaries[cacheKey]!;
-    await helperFor(accountId); // fail fast, before reading the thread
-    final messages = await threadMessages(accountId, ids, open, ownAddress: ownAddress);
-    final tag = frameTag();
-    final prompt = summaryPrompt(framedThread: frameMessages(messages, tag), tag: tag, userAddress: ownAddress, language: currentLanguage);
-    final answer = await _run(AiKind.summary, threadKey, accountId, prompt);
-    final parsed = parseSummary(answer, messages.length);
-    if (parsed == null) {
-      lastError = tr('The AI did not answer in the expected form. Try again.');
-      lastErrorFor = (kind: AiKind.summary, key: threadKey);
-      notify();
-      throw AskError(lastError);
+    final j = _begin(AiKind.summary, threadKey);
+    try {
+      final helper = await _helper(j, accountId); // fail fast, before reading the thread
+      final messages = await threadMessages(accountId, ids, open, ownAddress: ownAddress, check: () => _check(j));
+      final tag = frameTag();
+      final prompt = summaryPrompt(framedThread: frameMessages(messages, tag), tag: tag, userAddress: ownAddress, language: currentLanguage);
+      final answer = await _ask(j, helper, accountId, prompt);
+      final parsed = parseSummary(answer, messages.length)?.withIds([for (final m in messages) m.id]);
+      if (parsed == null) {
+        lastError = tr('The AI did not answer in the expected form. Try again.');
+        lastErrorFor = (kind: AiKind.summary, key: threadKey);
+        throw AskError(lastError);
+      }
+      _summaries[cacheKey] = parsed;
+      if (_summaries.length > 100) _summaries.remove(_summaries.keys.first);
+      return parsed;
+    } finally {
+      _end(j);
     }
-    _summaries[cacheKey] = parsed;
-    if (_summaries.length > 100) _summaries.remove(_summaries.keys.first);
-    return parsed;
   }
 
   /// A reply body from the user's intent (and the thread it answers). Throws.
@@ -251,21 +293,26 @@ final class MailAi extends Notifier {
     required String currentDraft,
     required TonePreset tone,
   }) async {
-    await helperFor(accountId);
-    final messages = threadIds.isEmpty ? const <AiMessage>[] : await threadMessages(accountId, threadIds, open, ownAddress: ownAddress);
-    final tag = frameTag();
-    final hint = tone == TonePreset.mine ? toneHint(readTone(accountId), detectLanguage(messages.isEmpty ? currentDraft : messages.last.text)) : '';
-    final prompt = replyPrompt(
-      framedThread: messages.isEmpty ? '(no earlier mail)' : frameMessages(messages, tag),
-      tag: tag,
-      intent: maskSecrets(intent),
-      currentDraft: currentDraft,
-      tone: tone,
-      toneHint: hint,
-      userName: userName.isEmpty ? ownAddress : userName,
-      language: currentLanguage,
-    );
-    return cleanBody(await _run(AiKind.reply, draftKey, accountId, prompt));
+    final j = _begin(AiKind.reply, draftKey);
+    try {
+      final helper = await _helper(j, accountId);
+      final messages = threadIds.isEmpty ? const <AiMessage>[] : await threadMessages(accountId, threadIds, open, ownAddress: ownAddress, check: () => _check(j));
+      final tag = frameTag();
+      final hint = tone == TonePreset.mine ? toneHint(readTone(accountId), detectLanguage(messages.isEmpty ? currentDraft : messages.last.text)) : '';
+      final prompt = replyPrompt(
+        framedThread: messages.isEmpty ? '(no earlier mail)' : frameMessages(messages, tag),
+        tag: tag,
+        intent: maskSecrets(intent),
+        currentDraft: maskSecrets(currentDraft),
+        tone: tone,
+        toneHint: hint,
+        userName: headerValue(userName.isEmpty ? ownAddress : userName),
+        language: currentLanguage,
+      );
+      return cleanBody(await _ask(j, helper, accountId, prompt));
+    } finally {
+      _end(j);
+    }
   }
 
   /// The user's draft text rewritten by [command] or a free instruction. Throws.
@@ -278,17 +325,23 @@ final class MailAi extends Notifier {
     TonePreset tone = TonePreset.mine,
     String translateTo = 'en',
   }) async {
-    final hint = tone == TonePreset.mine ? toneHint(readTone(accountId), detectLanguage(draft)) : '';
-    final prompt = rewritePrompt(
-      draft: maskSecrets(draft),
-      command: command,
-      freeText: freeText,
-      tone: tone,
-      toneHint: hint,
-      language: currentLanguage,
-      translateTo: translateTo,
-    );
-    return cleanBody(await _run(AiKind.rewrite, draftKey, accountId, prompt));
+    final j = _begin(AiKind.rewrite, draftKey);
+    try {
+      final helper = await _helper(j, accountId);
+      final hint = tone == TonePreset.mine ? toneHint(readTone(accountId), detectLanguage(draft)) : '';
+      final prompt = rewritePrompt(
+        draft: maskSecrets(draft),
+        command: command,
+        freeText: maskSecrets(freeText),
+        tone: tone,
+        toneHint: hint,
+        language: currentLanguage,
+        translateTo: translateTo,
+      );
+      return cleanBody(await _ask(j, helper, accountId, prompt));
+    } finally {
+      _end(j);
+    }
   }
 
   // --- my tone ------------------------------------------------------------------------------
@@ -337,7 +390,14 @@ Describe the user's writing style in at most 5 short bullet points ("- ..."), in
 
 $framed
 ''';
-    final answer = cleanBody(await _run(AiKind.tone, 'tone:$accountId', accountId, prompt), maxChars: 800);
+    final j = _begin(AiKind.tone, 'tone:$accountId');
+    String answer;
+    try {
+      final helper = await _helper(j, accountId);
+      answer = cleanBody(await _ask(j, helper, accountId, prompt), maxChars: 800);
+    } finally {
+      _end(j);
+    }
     final profile = readTone(accountId) ?? {'version': 1, 'languages': {}};
     profile['style_notes'] = answer;
     final file = _toneFile(accountId);
@@ -393,6 +453,14 @@ $framed
       // best effort
     }
   }
+}
+
+final class _Job {
+  _Job(this.kind, this.key);
+  final AiKind kind;
+  final String key;
+  String helperName = '';
+  bool cancelled = false;
 }
 
 /// Replaces [path] with [text]: a new 0600 file in its private folder, then renamed over it.

@@ -218,10 +218,10 @@ class SummaryCard extends StatelessWidget {
                 if (tasks && pt.owner == 'them') _tag(context, tr('them')),
                 if (pt.due.isNotEmpty) _tag(context, pt.due, strong: true),
                 for (final n in pt.cite)
-                  if (n - 1 < request.ids.length)
+                  if (n - 1 < r.ids.length)
                     InkWell(
                       key: ValueKey('cite-$n'),
-                      onTap: () => onCite(request.ids[n - 1]),
+                      onTap: () => onCite(r.ids[n - 1]),
                       child: Text('#$n', style: text.bodySmall?.copyWith(color: scheme.primary, decoration: TextDecoration.underline)),
                     ),
               ],
@@ -275,6 +275,9 @@ final class DraftAi {
   /// The body around the user's own text: what follows it (quote, signature) and the spacing
   /// before that.
   String gap = '', rest = '';
+
+  /// The whole body when the diff was made (taking it needs the body unchanged).
+  String base = '';
   String proposal = '';
   bool running = false;
   String error = '';

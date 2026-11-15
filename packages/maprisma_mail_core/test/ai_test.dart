@@ -377,5 +377,44 @@ void main() {
       final files = Directory('${dir.path}/state/tone').listSync();
       expect(File(files.single.path).statSync().modeString(), 'rw-------');
     });
+
+    test('Codex review: cancel while preparing sends nothing; the slot is taken at once', () async {
+      var sent = 0;
+      final ai = make(ask: (_, _) async {
+        sent++;
+        return '{"summary":"x"}';
+      });
+      Future<Map<String, dynamic>> slow(String a, String id) async {
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+        return open(a, id);
+      }
+
+      final first = ai.summarize(accountId: 'a', threadKey: 't', ids: ['m1', 'm2'], open: slow, ownAddress: 'me@x.de');
+      expect(() => ai.rewrite(accountId: 'a', draftKey: 'd', draft: 'x', command: RewriteCommand.polish), throwsA(isA<AiUnavailable>()), reason: 'reserved before any await');
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+      ai.threadChanged('other');
+      await expectLater(first, throwsA(isA<AskError>()));
+      expect(sent, 0);
+      expect(ai.running, isNull);
+    });
+
+    test('Codex review: draft and headers are masked; citations map to the prompt\'s messages', () async {
+      final prompts = <String>[];
+      final ai = make(ask: (_, prompt) async {
+        prompts.add(prompt);
+        return prompt.contains('<intent>') ? 'ok' : '{"summary":"s","decisions":[{"text":"d","cite":[1]}]}';
+      });
+      await ai.reply(accountId: 'a', draftKey: 'd', threadIds: const [], open: open, ownAddress: 'me@x.de', userName: 'U', intent: 'x', currentDraft: 'Passwort: Geheim123', tone: TonePreset.direct);
+      expect(prompts.last, isNot(contains('Geheim123')));
+      Future<Map<String, dynamic>> coded(String a, String id) async => {
+            'nativeSummary': {'from': {'email': 'b@x.de', 'name': 'Bob'}, 'subject': 'Your verification code: 482913', 'fullTime': ''},
+            'nativeContent': {'body': {'text': 'hi', 'source': 'plain'}},
+          };
+      final ids = [for (var i = 1; i <= 20; i++) 'm$i'];
+      final s = await ai.summarize(accountId: 'a', threadKey: 'long', ids: ids, open: coded, ownAddress: 'me@x.de');
+      expect(prompts.last, isNot(contains('482913')));
+      expect(s.ids.first, 'm9', reason: '#1 is the oldest of the newest 12');
+      expect(ai.cachedSummary('long', 'm20')!.ids.length, 12);
+    });
   });
 }

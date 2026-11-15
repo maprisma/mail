@@ -118,4 +118,32 @@ void main() {
     await tester.scrollUntilVisible(find.byKey(ValueKey('settings-ai-account-${w.mail.accounts.first.id}')), 200, scrollable: find.byType(Scrollable).first);
     expect(find.byKey(ValueKey('settings-ai-account-${w.mail.accounts.first.id}')), findsOneWidget);
   });
+
+  testWidgets('Codex review: the text is read-only while the AI writes', (tester) async {
+    await openWindow(tester, ai: (dir, store) => MailAi(
+          home: dir.path,
+          environment: const {},
+          sharedSettingsFile: '${dir.path}/none.json',
+          stateDir: '${dir.path}/state',
+          accountSetting: (_) => 'helper',
+          debugLog: () => false,
+          askOverride: (_, _) => Future<String>.delayed(const Duration(seconds: 2), () => 'Changed.'),
+          statesOverride: () => [
+            {'id': 'claude', 'name': 'Claude Code', 'installed': true, 'signed_in': true, 'local': false},
+          ],
+        ));
+    await key(tester, LogicalKeyboardKey.keyC, character: 'c');
+    await tester.enterText(find.byKey(const ValueKey('compose-body')), 'Mine.');
+    await tester.tap(find.byKey(const ValueKey('compose-ai')));
+    await settle(tester);
+    await tester.enterText(find.byKey(const ValueKey('ai-input')), '/polish');
+    await tester.tap(find.byKey(const ValueKey('ai-run')));
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pump();
+    expect(tester.widget<TextField>(find.byKey(const ValueKey('compose-body'))).readOnly, isTrue);
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 2100)));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('ai-diff')), findsOneWidget);
+  });
 }

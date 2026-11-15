@@ -381,7 +381,7 @@ String cleanMessageText(Map<String, dynamic> view) {
 
 /// A header value safe inside the frame: one line, bounded, no angle brackets.
 String headerValue(String s, [int maxChars = 160]) {
-  var v = dropInvisible(s).replaceAll(RegExp(r'[\r\n\t]+'), ' ').replaceAll('<', '‹').replaceAll('>', '›').replaceAll('"', "'").trim();
+  var v = maskSecrets(dropInvisible(s)).replaceAll(RegExp(r'[\r\n\t]+'), ' ').replaceAll('<', '‹').replaceAll('>', '›').replaceAll('"', "'").trim();
   if (v.length > maxChars) v = '${v.substring(0, maxChars)}…';
   return v;
 }

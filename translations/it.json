@@ -253,6 +253,7 @@
   "The server refused that user name or password.": "Il server ha rifiutato questo nome utente o questa password.",
   "The server refused the password.": "Il server ha rifiutato la password.",
   "The server took too long to answer.": "Il server ha impiegato troppo tempo a rispondere.",
+  "The text changed meanwhile: ask again.": "Il testo è cambiato nel frattempo: chiedi di nuovo.",
   "The user name is not valid.": "Il nome utente non è valido.",
   "The window drew nothing.": "La finestra non ha disegnato nulla.",
   "These pieces of your sent mail go to the AI once, names, addresses and numbers masked. Untick any you would rather not send.": "Questi pezzi della tua posta inviata vanno all'IA una volta, con nomi, indirizzi e numeri mascherati. Togli la spunta a quelli che preferisci non inviare.",

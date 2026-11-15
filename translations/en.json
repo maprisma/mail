@@ -75,6 +75,7 @@
   "The Ask AI rules in Maprisma Settings cannot be read: only local models, no AI changes.": "The Ask AI rules in Maprisma Settings cannot be read: only local models, no AI changes.",
   "The exact prompts, in ~/.local/state/maprisma-mail/ai-log.jsonl (only you can read it). Off: they stay in memory and are gone when Mail closes.": "The exact prompts, in ~/.local/state/maprisma-mail/ai-log.jsonl (only you can read it). Off: they stay in memory and are gone when Mail closes.",
   "The one chosen in Maprisma Settings › AI, shared by every Maprisma app.": "The one chosen in Maprisma Settings › AI, shared by every Maprisma app.",
+  "The text changed meanwhile: ask again.": "The text changed meanwhile: ask again.",
   "These pieces of your sent mail go to the AI once, names, addresses and numbers masked. Untick any you would rather not send.": "These pieces of your sent mail go to the AI once, names, addresses and numbers masked. Untick any you would rather not send.",
   "To do": "To do",
   "Tone of AI drafts": "Tone of AI drafts",

@@ -255,6 +255,7 @@ class ComposerState extends State<Composer> {
     session.changed();
     final account = widget.mail.accounts.where((a) => a.id == session.account).firstOrNull;
     final tone = ai.tone ?? widget.defaultTone;
+    final before = session.body.text;
     try {
       String result;
       if (command == null && (isReply || own.isEmpty)) {
@@ -273,7 +274,9 @@ class ComposerState extends State<Composer> {
         result = await service.rewrite(accountId: session.account, draftKey: session.draft.localId, draft: own, command: command, freeText: free, tone: tone, translateTo: translateTo);
       }
       if (!mounted || session.sending) return;
-      if (result.trim().isEmpty) {
+      if (session.body.text != before) {
+        ai.error = tr('The text changed meanwhile: ask again.');
+      } else if (result.trim().isEmpty) {
         ai.error = tr('The AI gave no text back.');
       } else {
         final diff = WordDiff.of(own, result);
@@ -284,6 +287,7 @@ class ComposerState extends State<Composer> {
             ..diff = diff
             ..gap = own.isEmpty ? (parts.rest.isEmpty ? '' : '\n\n') : parts.gap
             ..rest = parts.rest
+            ..base = before
             ..proposal = newProposalId();
         }
       }
@@ -342,6 +346,14 @@ class ComposerState extends State<Composer> {
           return;
         }
         final text = d.result();
+        // The whole body must still be what the AI answered (own text, spacing, quote).
+        if (session.body.text != ai.base) {
+          ai
+            ..diff = null
+            ..error = tr('The text changed meanwhile: ask again.');
+          session.changed();
+          return;
+        }
         session.body.text = '$text${text.isEmpty ? '' : ai.gap}${ai.rest}';
         session.body.selection = TextSelection.collapsed(offset: text.length);
         appendMailAiLog(widget.stateHome, op: ai.proposal, action: 'mail.draft', target: trf('{0} of {1} changes taken ({2})', [taken, d.hunks.length, session.draft.kind.name]), result: 'done');
@@ -509,7 +521,8 @@ class ComposerState extends State<Composer> {
                     key: const ValueKey('compose-body'),
                     controller: session.body,
                     focusNode: bodyFocus,
-                    readOnly: sending,
+                    // While the AI writes, the text it answers stays as it was.
+                    readOnly: sending || ai.running,
                     minLines: 12,
                     maxLines: null,
                     keyboardType: TextInputType.multiline,

@@ -120,8 +120,12 @@ typedef SummaryPoint = ({String text, List<int> cite, String owner, String due})
 
 /// A summary as the reading column shows it.
 final class ThreadSummary {
-  const ThreadSummary({required this.summary, required this.decisions, required this.openQuestions, required this.questionsToMe, required this.actions});
+  const ThreadSummary({required this.summary, required this.decisions, required this.openQuestions, required this.questionsToMe, required this.actions, this.ids = const []});
   final String summary;
+
+  /// The messages the prompt numbered #1… (oldest first): what a citation opens.
+  final List<String> ids;
+  ThreadSummary withIds(List<String> ids) => ThreadSummary(summary: summary, decisions: decisions, openQuestions: openQuestions, questionsToMe: questionsToMe, actions: actions, ids: List.unmodifiable(ids));
   final List<SummaryPoint> decisions, openQuestions, questionsToMe, actions;
   bool get isEmpty => summary.isEmpty && decisions.isEmpty && openQuestions.isEmpty && questionsToMe.isEmpty && actions.isEmpty;
 }
