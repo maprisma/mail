@@ -47,6 +47,12 @@ String errorText(String code) => switch (code) {
       'backend_api_mismatch' || 'backend_protocol_mismatch' || 'backend_not_omamail' => tr('The mail backend has the wrong version.'),
       'backend_unavailable' || 'backend_exited' || 'backend_handshake_failed' || 'backend_start_failed' => tr('The mail backend is not running.'),
       'rpc_timeout' => tr('The server took too long to answer.'),
+      'auth_signed_out' || 'gmail_token_missing' || 'gmail_token_invalid' || 'gmail_unauthorized' || 'gmail_invalid_token' =>
+        tr('The sign-in has expired or was withdrawn. Remove the account and add it again.'),
+      'gmail_client_unreadable' || 'gmail_client_missing' || 'gmail_client_invalid' || 'gmail_client_permissions' => tr('The Google client of this account is missing. Add the account again.'),
+      'auth_keyring_failed' || 'gmail_keyring_failed' => tr('The keyring is not available. Unlock it and try again.'),
+      'auth_consent_required' => tr('Microsoft Graph is not allowed for this account yet. Add the account again to allow it.'),
+      'outlook_send_failed' => tr('Microsoft Graph did not take the message.'),
       _ => trf('Something went wrong ({0}).', [code]),
     };
 

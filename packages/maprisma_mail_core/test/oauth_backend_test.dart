@@ -96,6 +96,21 @@ void main() {
 
   final skip = binary == null ? 'no backend built (tools/build-backend)' : false;
 
+  test('the registry keeps Gmail and Outlook entries as Mail saves them', () async {
+    final setup = AccountSetup(api);
+    await setup.rename('outlook:me@outlook.com', senderName: 'Me');
+    final list = await api.accountsList();
+    final byId = {for (final a in asList(list['accounts'])) asText(asMap(a)['id']): asMap(a)};
+    expect(byId['me@gmail.com']?['provider'], 'gmail');
+    expect(byId['outlook:me@outlook.com']?['provider'], 'outlook');
+    final entries = await setup.entries();
+    final outlook = entries.firstWhere((e) => e['id'] == 'outlook:me@outlook.com');
+    expect(outlook['clientId'], msClient);
+    expect(asMap(outlook['imap'])['tenant'], '');
+    expect(outlook['senderName'], 'Me');
+    expect(entries.firstWhere((e) => e['id'] == 'me@gmail.com')['clientId'], client.clientId);
+  }, skip: skip);
+
   test('Google: the loopback flow starts, ignores a forged callback, and Cancel closes it', () async {
     final port = await freePort();
     final begun = await api.authBegin(clientId: client.clientId, clientSecret: client.clientSecret, port: port, scopes: googleScopes, loginHint: 'me@gmail.com');

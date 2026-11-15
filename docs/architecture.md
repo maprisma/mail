@@ -4,7 +4,8 @@
 flutter_app (window, Flutter/GTK runner com.maprisma.Mail)
   └─ maprisma_mail_core (pure Dart)
        ├─ MailController      orchestration (port of omamail's QML: MailAccount, SendQueue, BackendSync, Conversation)
-       ├─ AccountSetup        IMAP/JMAP sign-in check, keyring, accounts.save (port of ImapAuth/JmapAuth/Accounts.js)
+       ├─ AccountSetup        IMAP/JMAP sign-in check, Google/Microsoft browser sign-in, keyring, accounts.save
+       │                      (port of ImapAuth/JmapAuth/AuthManager/OutlookAuth/Accounts.js; oauth.dart)
        ├─ MailApi             typed RPCs
        ├─ RpcClient + wire    JSON-RPC 2.0, frames, chunks, uploads
        └─ BackendSupervisor   spawns `bin/omamail serve`, handshake, restart
@@ -79,6 +80,49 @@ flutter_app (window, Flutter/GTK runner com.maprisma.Mail)
   still reports the revision the removal was decided on — the guarantees of `accounts.save`.
   A changed registry retries as a normal checked save; a held lock says "busy".
 
+### Google and Microsoft (OAuth)
+
+omamail's backend does the network, the PKCE loopback callback, the identity check and the keyring
+(`auth.*`, src/auth); Mail ports only the orchestration its QML did (AuthManager.qml, OutlookAuth.qml,
+Credentials.js, MicrosoftOAuth.js) to `AccountSetup.addGoogle` / `addMicrosoft` and `oauth.dart`.
+A `SignInFlow` carries the page's state (stage, URL, device code) and its Cancel.
+
+- **Google (provider `gmail`, id = the address):** the user's own Google Cloud OAuth client of type
+  Desktop app (Google issues Gmail API access per project). `auth.begin` (client, secret, port 9481,
+  the next free one up to 9490, omamail's four scopes incl. the two calendar ones the backend
+  insists on, login hint) → the browser opens the URL → `auth.poll` every 0.5 s (180 s in the
+  backend) → the backend has checked the grant's scopes, read the Gmail profile and stored the
+  refresh token under the profile's address before it answers. The client then goes into omamail's
+  `credentials.json` in the backend config folder (`{"version":2,"accounts":[{"id","installed"}]}`,
+  0600 in the 0700 folder, written beside and renamed over; the entry used last first, which is
+  also the backend's fallback for an account without its own entry), and the registry entry
+  `{provider: gmail, email, clientId, senderName?, label?}` (no secret) is saved. A new account
+  whose registry save fails loses its refresh token again. Esc/Cancel → `auth.cancel` (the
+  listener closes).
+- **Microsoft (provider `outlook`, id `outlook:<address>`):** a public client (Application ID from
+  the user's Entra app registration, public client flows on), device code: `auth.form`
+  (endpoint `device`, tenant `consumers` or `organizations`, mail scopes) → the code is shown and the
+  browser sent to Microsoft's page (only Microsoft hosts are accepted) → `auth.form` (token,
+  device-code grant) at Microsoft's interval (+5 s on slow_down) until the code expires → the
+  scopes and the refresh token are checked → IMAP is tried with the access token (`imap.request`,
+  `oauth: true`, XOAUTH2; a refusal means IMAP is off in Outlook.com) → the registry entry
+  `{provider: outlook, email, clientId, imap: {fixed servers, username, tenant ('' personal |
+  organizations), send ('' | graph)}}` is saved → `auth.store` (it reads that entry, so it comes
+  after; on failure the entry and an earlier token go back). "Send through Microsoft Graph"
+  (work or school only) then asks `auth.token` for Graph; `auth_consent_required` starts a
+  second code with Graph's scopes, accepted only from the same account (id token's tid/oid, else
+  the name). A Graph refusal keeps the account (reading works) and is reported.
+- **Remembered:** the Google client (credentials.json) and the last Microsoft client ID
+  (`microsoft_client_id` in settings.json: a public client, no secret), so a second account
+  signs in without the walk-through.
+- **Remove:** Outlook `auth.invalidate`, and with "delete the saved sign-in" `auth.clear` *before*
+  the entry goes (it needs it; `credentials.delete` of the token afterwards if that failed);
+  Gmail `gmail.invalidate` and, with the box, `credentials.delete` (google-refresh-token with the
+  client ID). The client stays in credentials.json for the next account.
+- Gmail works through the backend's Gmail API routes behind the same `mail.*`, `reader.*`,
+  `outbox.*` calls (providers.snapshot: labels, threads, no Archive mailbox; archive removes
+  INBOX). Outlook is IMAP/SMTP (or Graph) underneath, so `v` (move to a folder) works for it too.
+
 ### Keyring
 
 omamail's Secret Service items have fixed attributes `{service: "omamail", kind:
@@ -89,7 +133,15 @@ password (usually the same app password anyway), and deleting it in one signs th
 Mitigation without changing omamail: Remove asks whether to delete the password, and the box is
 off when `~/.config/omamail/accounts.json` exists (only its existence is checked). A real fix needs
 an upstream option (e.g. a `service` attribute from the environment) — a pull request to omamail.
-OAuth refresh tokens (step 2) would collide worse (rotating tokens); decide before step 2.
+OAuth refresh tokens share it the same way (attributes `{service: omamail, kind: refresh-token,
+client-id, account, grant: calendar-events-v1}` for Google, `{service: omamail, kind:
+outlook-refresh-token, client-id, account: outlook:<address>}` for Microsoft): only when both apps
+sign in the same address **with the same client**. Google refresh tokens do not rotate, so either
+app's sign-in serves both. Microsoft's rotate: each refresh writes the new token back to the shared
+item, and both backends read the item before every refresh, so they follow each other; a refresh of
+both at the same moment can still leave one with a token Microsoft has replaced (Microsoft keeps the
+older one valid for a while, so this has not been seen to sign anyone out, but it is untested).
+Remove's box ("Also sign out") follows the same omamail rule as the password.
 
 ## Window
 
