@@ -10,10 +10,14 @@ import 'wire.dart';
 
 /// A JSON-RPC error answer (`code`, static `message`, e.g. -32000 `mail_auth_failed`).
 final class RpcError implements Exception {
-  RpcError(this.code, this.message, [this.method]);
+  RpcError(this.code, this.message, [this.method, this.data]);
   final int code;
   final String message;
   final String? method;
+
+  /// JSON-RPC's optional `data` of the error (omamail 0.11 sends none; a server's own words,
+  /// e.g. an IMAP NO line, would come here). Untrusted: shown only through [serverReason].
+  final Object? data;
 
   /// The backend went away (or never answered in time) before replying.
   static const gone = -1, timeout = -2;
@@ -206,7 +210,7 @@ final class RpcClient {
         } else {
           final code = item.error!['code'];
           final message = item.error!['message'];
-          p.completer.completeError(RpcError(code is int ? code : -32603, message is String ? message : 'error', p.method));
+          p.completer.completeError(RpcError(code is int ? code : -32603, message is String ? message : 'error', p.method, item.error!['data']));
         }
       }
     }

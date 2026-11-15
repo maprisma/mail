@@ -10,6 +10,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'api.dart';
+import 'autoconfig.dart' show domainOf;
 import 'models.dart';
 import 'oauth.dart';
 import 'registry_lock.dart';
@@ -145,12 +146,66 @@ final class AccountForm {
   String get user => username.trim().isEmpty ? email.trim() : username.trim();
 }
 
-/// A form problem, by key (the UI translates it).
+/// A form problem, by key (the UI translates it). A server's answer can add [detail]: the
+/// server's own words, cleaned by [serverReason] (one line, bounded, no secrets), and [server],
+/// the host that said them ('' when unknown).
 final class SetupProblem implements Exception {
-  SetupProblem(this.code);
+  SetupProblem(this.code, {this.detail = '', this.server = ''});
   final String code;
+  final String detail, server;
   @override
   String toString() => 'SetupProblem($code)';
+}
+
+/// The longest server reason shown (in characters, before the ellipsis).
+const serverReasonLimit = 160;
+
+final _reasonStatus = RegExp(r'^(?:(?:\*|[A-Za-z0-9.]{1,12})\s+)?(?:NO|BAD|BYE)\b\s*');
+final _reasonAddress = RegExp(r'[^\s@<>"(),;:]+@[^\s@<>"(),;:]+');
+final _reasonBlob = RegExp(r'[A-Za-z0-9+/_-]{24,}={0,2}');
+
+/// What a server said when it refused a sign-in, fit to show under our own message: the text
+/// from a JSON-RPC error's `data` (a string, or a map's `serverText`, `response`, `detail`,
+/// `reason` or `text`), on one line, without its IMAP tag and NO/BAD word, at most
+/// [serverReasonLimit] characters. Whatever could be a secret goes: [secrets] (the password,
+/// the user name, the address; case-insensitive, and the address's local part), any e-mail
+/// address and any long base64-like run (an echoed SASL string). A password of fewer than four
+/// characters can hide in any word, so then nothing is shown. '' when there is nothing to show.
+String serverReason(Object? data, {List<String> secrets = const []}) {
+  String? raw;
+  if (data is String) {
+    raw = data;
+  } else if (data is Map) {
+    for (final key in const ['serverText', 'response', 'detail', 'reason', 'text']) {
+      if (data[key] is String && (data[key] as String).trim().isNotEmpty) {
+        raw = data[key] as String;
+        break;
+      }
+    }
+  }
+  if (raw == null) return '';
+  // Bounded before any work: a server can send a long line.
+  var text = raw.length > 4096 ? raw.substring(0, 4096) : raw;
+  text = text.replaceAll(RegExp(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]+'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+  final words = <String>{};
+  for (final s in secrets) {
+    final t = s.trim();
+    if (t.isEmpty) continue;
+    words.add(t);
+    final at = t.indexOf('@');
+    if (at >= 3) words.add(t.substring(0, at));
+  }
+  final secret = secrets.isEmpty ? '' : secrets.first;
+  if (secret.isNotEmpty && secret.length < 4) return '';
+  // Longest first, so the address goes before its local part.
+  for (final w in words.toList()..sort((a, b) => b.length.compareTo(a.length))) {
+    text = text.replaceAll(RegExp(RegExp.escape(w), caseSensitive: false), '***');
+  }
+  text = text.replaceAll(_reasonAddress, '***').replaceAll(_reasonBlob, '***');
+  text = text.replaceFirst(_reasonStatus, '').trim();
+  if (!RegExp(r'[A-Za-z\u00c0-\uffff]{2,}').hasMatch(text.replaceAll('***', ''))) return '';
+  if (text.length > serverReasonLimit) text = '${text.substring(0, serverReasonLimit).trimRight()}…';
+  return text;
 }
 
 bool _isLoopback(String host) => const {'127.0.0.1', '::1', 'localhost'}.contains(host.trim().toLowerCase());
@@ -265,7 +320,7 @@ final class AccountSetup {
       try {
         await api.imapVerify(settings, form.user, secret);
       } on RpcError catch (e) {
-        throw SetupProblem(_serverProblem(e.message));
+        throw SetupProblem(_serverProblem(e.message), detail: serverReason(e.data, secrets: [secret, form.user, email]), server: settings['imapHost'] as String);
       }
       entry = {'provider': 'imap', 'email': email, 'imap': settings};
       kind = 'imap-password';
@@ -274,7 +329,8 @@ final class AccountSetup {
       try {
         verified = await api.jmapVerify(address: email, secret: secret, server: form.jmapServer.trim(), username: form.username.trim());
       } on RpcError catch (e) {
-        throw SetupProblem(_serverProblem(e.message));
+        final host = Uri.tryParse(form.jmapServer.trim())?.host ?? '';
+        throw SetupProblem(_serverProblem(e.message), detail: serverReason(e.data, secrets: [secret, form.user, email]), server: host.isNotEmpty ? host : domainOf(email));
       }
       entry = {
         'provider': 'jmap',

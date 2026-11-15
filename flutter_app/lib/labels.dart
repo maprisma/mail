@@ -81,6 +81,17 @@ String noticeText(Notice n) {
 }
 
 /// What a [SetupProblem] says.
+/// The line under the address when it named a provider of the built-in list ("t-online.de:
+/// servers found in Maprisma Mail's list."): the same words a lookup's find uses.
+String presetFoundText(AccountPreset p, String domain) => switch (p.kind) {
+      AccountKind.microsoft || AccountKind.google => trf('{0}: found in Maprisma Mail\'s list: sign in in your browser.', [domain]),
+      _ => trf('{0}: servers found in {1}.', [domain, tr('Maprisma Mail\'s list')]),
+    };
+
+/// The provider's hint after a refused password ('' when none is known): its help text, which
+/// says which password it wants (t-online: the separate e-mail password, not the login one).
+String refusalHint(AccountPreset p) => p.helpText.isEmpty ? tr('Check the user name and the password. Many providers want a separate app password for mail apps.') : tr(p.helpText);
+
 String setupProblemText(String code) => switch (code) {
       'email_invalid' => tr('Enter the e-mail address.'),
       'secret_missing' => tr('Enter the password.'),

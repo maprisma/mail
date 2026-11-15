@@ -43,6 +43,13 @@ class SetupPageState extends State<SetupPage> {
   bool microsoftWork = false, graphSend = false, changeGoogleClient = false, showMicrosoftSteps = false;
   String problem = '';
 
+  /// The server's answer behind [problem] (its own words, the host): shown under the password
+  /// with the provider's hint while [problem] is still its text.
+  SetupProblem? refusal;
+
+  /// Whether [found] names the preset the address picked (not a lookup).
+  bool _foundPreset = false;
+
   /// What the lookup by address found ('' = nothing or not looked up), and its generation.
   String found = '';
   bool looking = false;
@@ -131,10 +138,12 @@ class SetupPageState extends State<SetupPage> {
         _lookup++;
         looking = false;
         found = '';
+        _foundPreset = false;
         _foundFor = '';
         _foundNeedsConfirm = false;
         _apply(p);
         problem = '';
+        refusal = null;
       });
 
   /// Typing an address of a known provider picks its preset (until one is chosen by hand).
@@ -162,14 +171,24 @@ class SetupPageState extends State<SetupPage> {
     if (p != null) {
       _lookupTimer?.cancel();
       _lookup++;
-      if (p.id != preset.id || found.isNotEmpty || looking) {
+      // Found automatically, from the built-in list: said as a lookup's find is.
+      final line = presetFoundText(p, domainOf(email.text));
+      if (p.id != preset.id || !_foundPreset || found != line || looking) {
         setState(() {
-          _apply(p);
-          found = '';
+          if (p.id != preset.id || !_foundPreset) _apply(p);
+          found = line;
+          _foundPreset = true;
           looking = false;
         });
       }
       return;
+    }
+    if (_foundPreset) {
+      // the address no longer names that provider: its line goes (the servers stay until a lookup)
+      setState(() {
+        found = '';
+        _foundPreset = false;
+      });
     }
     // Another domain: look its servers up once typing pauses.
     _lookupTimer?.cancel();
@@ -195,6 +214,7 @@ class SetupPageState extends State<SetupPage> {
     if (_disposed || gen != _lookup || _presetChosen || busy || email.text.trim() != address) return;
     setState(() {
       looking = false;
+      _foundPreset = false;
       if (f == null) {
         found = tr('No settings found for this address: enter the servers below.');
         if (!_serversEdited) {
@@ -317,13 +337,19 @@ class SetupPageState extends State<SetupPage> {
     setState(() {
       busy = true;
       problem = '';
+      refusal = null;
     });
     try {
       final id = await widget.setup.add(form);
       secret.clear();
       if (mounted) widget.onAdded(id);
     } on SetupProblem catch (p) {
-      if (mounted) setState(() => problem = setupProblemText(p.code));
+      if (mounted) {
+        setState(() {
+          problem = setupProblemText(p.code);
+          refusal = p;
+        });
+      }
     } on Object catch (e) {
       if (mounted) setState(() => problem = setupProblemText('$e'));
     } finally {
@@ -627,6 +653,7 @@ class SetupPageState extends State<SetupPage> {
                   Text(tr('This is the easy way: no Google Cloud project needed. To use the Gmail API with labels instead, choose “Google (Gmail)”.'), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
                 ],
               ]),
+            ?_refusalNote(context, note),
           ],
         ),
       ),
@@ -660,6 +687,35 @@ class SetupPageState extends State<SetupPage> {
               ),
       ),
     ];
+  }
+
+  /// Why the server said no, under the password: our message, the server's own words when it
+  /// gave any ("secureimap.t-online.de answered: …", cleaned in the core) and, for a refused
+  /// password, the provider's hint again (t-online: the separate e-mail password).
+  Widget? _refusalNote(BuildContext context, _Note note) {
+    final r = refusal;
+    if (r == null || problem != setupProblemText(r.code)) return null;
+    final refused = r.code == 'auth_failed';
+    if (!refused && r.detail.isEmpty) return null;
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final server = r.server.isEmpty ? tr('The server') : r.server;
+    final hint = refused ? refusalHint(presetForAddress(email.text) ?? preset) : '';
+    return Padding(
+      padding: const EdgeInsets.only(top: AppSpace.sm),
+      child: note(const ValueKey('setup-refused'), [
+        Text(problem, style: text.bodySmall?.copyWith(color: scheme.error, fontWeight: FontWeight.w600)),
+        const SizedBox(height: AppSpace.xs),
+        if (r.detail.isNotEmpty)
+          SelectableText(trf('{0} answered: “{1}”', [server, r.detail]), key: const ValueKey('setup-server-answer'), style: text.bodySmall)
+        else
+          Text(trf('{0} gave no reason.', [server]), key: const ValueKey('setup-server-answer'), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
+        if (hint.isNotEmpty) ...[
+          const SizedBox(height: AppSpace.xs),
+          Text(hint, key: const ValueKey('setup-refused-hint'), style: text.bodySmall),
+        ],
+      ], edge: scheme.error),
+    );
   }
 
   /// "Servers found in …" under the address (or a small spinner while looking).

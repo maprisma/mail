@@ -71,6 +71,10 @@ final class FakeMailBackend implements RpcCaller {
   /// A password the fake IMAP/JMAP server accepts (others: mail_auth_failed).
   String acceptedSecret = 'app-password';
 
+  /// The JSON-RPC error `data` a refused sign-in carries (a server's own words; omamail 0.11
+  /// sends none, so null by default).
+  Object? refusalData;
+
   // --- OAuth (no Google or Microsoft: answers in their shapes) ---------------------------------
   /// The address Google's profile names after a sign-in.
   String googleEmail = 'me@gmail.com';
@@ -379,10 +383,10 @@ final class FakeMailBackend implements RpcCaller {
           return {'data': ''};
         }
         final credential = params['credential'] as String;
-        if (!credential.endsWith(':$acceptedSecret')) throw RpcError(-32000, 'mail_auth_failed', method);
+        if (!credential.endsWith(':$acceptedSecret')) throw RpcError(-32000, 'mail_auth_failed', method, refusalData);
         return {'data': ''};
       case 'jmap.verify':
-        if (params['secret'] != acceptedSecret) throw RpcError(-32000, 'jmap_unauthorized', method);
+        if (params['secret'] != acceptedSecret) throw RpcError(-32000, 'jmap_unauthorized', method, refusalData);
         return {'sessionUrl': 'https://api.example.org/jmap/session', 'authScheme': 'basic', 'accountId': 'u1', 'mailboxes': []};
       case 'mail.watch' || 'mail.snapshot':
         final id = asText(params['accountId']);
