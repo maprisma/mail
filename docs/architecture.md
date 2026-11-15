@@ -96,9 +96,14 @@ A `SignInFlow` carries the page's state (stage, URL, device code) and its Cancel
   `credentials.json` in the backend config folder (`{"version":2,"accounts":[{"id","installed"}]}`,
   0600 in the 0700 folder, written beside and renamed over; the entry used last first, which is
   also the backend's fallback for an account without its own entry), and the registry entry
-  `{provider: gmail, email, clientId, senderName?, label?}` (no secret) is saved. A new account
-  whose registry save fails loses its refresh token again. Esc/Cancel → `auth.cancel` (the
-  listener closes).
+  `{provider: gmail, email, clientId, senderName?, label?}` (no secret) is saved. The backend
+  stores the token as soon as the browser comes back, over the shared keyring item, so what the
+  item held for the typed address is read first (memory only): a sign-in that ends without a
+  saved account (cancelled at any point before the save, client file or registry failing) puts it
+  back, or deletes the new token when there was none; when the earlier state is unknown (no
+  address typed, Google named another one, no keyring answer) the token is deleted only when no
+  omamail install is found. Esc/Cancel polls once more (a flow finished meanwhile is undone),
+  else `auth.cancel` (the listener closes).
 - **Microsoft (provider `outlook`, id `outlook:<address>`):** a public client (Application ID from
   the user's Entra app registration, public client flows on), device code: `auth.form`
   (endpoint `device`, tenant `consumers` or `organizations`, mail scopes) → the code is shown and the
@@ -115,10 +120,11 @@ A `SignInFlow` carries the page's state (stage, URL, device code) and its Cancel
 - **Remembered:** the Google client (credentials.json) and the last Microsoft client ID
   (`microsoft_client_id` in settings.json: a public client, no secret), so a second account
   signs in without the walk-through.
-- **Remove:** Outlook `auth.invalidate`, and with "delete the saved sign-in" `auth.clear` *before*
-  the entry goes (it needs it; `credentials.delete` of the token afterwards if that failed);
-  Gmail `gmail.invalidate` and, with the box, `credentials.delete` (google-refresh-token with the
-  client ID). The client stays in credentials.json for the next account.
+- **Remove:** the registry entry goes first (a failed save leaves the account signed in); then
+  `auth.invalidate` / `gmail.invalidate` and, with "delete the saved sign-in", `credentials.delete`
+  of the exact item (outlook-refresh-token / google-refresh-token with the client ID; not
+  `auth.clear`, which needs the entry — with the entry gone no refresh can write the token back).
+  The client stays in credentials.json for the next account.
 - Gmail works through the backend's Gmail API routes behind the same `mail.*`, `reader.*`,
   `outbox.*` calls (providers.snapshot: labels, threads, no Archive mailbox; archive removes
   INBOX). Outlook is IMAP/SMTP (or Graph) underneath, so `v` (move to a folder) works for it too.

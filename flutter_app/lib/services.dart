@@ -92,6 +92,7 @@ final class MailServices {
         api,
         clearRegistry: (stillCurrent) => clearRegistryFile(where.backendConfig, stillCurrent),
         clients: FileOAuthClientStore(backendConfig: where.backendConfig, settings: store),
+        omamailInstalled: () => where.omamailInstalled,
       ),
       settings: store,
       readLook: () => desktopLook(LookContext()),

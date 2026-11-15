@@ -241,7 +241,8 @@ void main() {
     expect(tester.widget<CheckboxListTile>(find.byKey(const ValueKey('remove-secret'))).value, isTrue, reason: 'no omamail install in the test');
     await tester.tap(find.byKey(const ValueKey('remove-confirm')));
     await settle(tester);
-    expect(fake.calls, contains('auth.clear'));
+    expect(fake.calls, contains('credentials.delete'));
+    expect(fake.calls, isNot(contains('auth.clear')));
     expect(fake.secrets.containsKey('outlook-refresh-token/outlook:me@outlook.com/$msClient'), isFalse);
     expect(fake.secrets['google-refresh-token/me@gmail.com/${client.clientId}'], 'google-refresh');
     expect(w.mail.accounts.map((a) => a.id), ['me@gmail.com']);
