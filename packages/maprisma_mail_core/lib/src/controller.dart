@@ -630,10 +630,10 @@ final class MailController extends Notifier {
     await act(first != null && first.starred ? MailOperation.unstar : MailOperation.star, ids: ids);
   }
 
-  /// v on IMAP: the folders a message can move to.
+  /// v on IMAP (also Outlook, which omamail reads by IMAP): the folders a message can move to.
   Future<List<String>> moveTargets() async {
     final a = account;
-    if (a == null || a.provider != 'imap') return const [];
+    if (a == null || !_imapFolders(a.provider)) return const [];
     final result = await api.imapFolders(a.id);
     final names = <String>[];
     for (final f in asList(result['folders'])) {
@@ -644,7 +644,9 @@ final class MailController extends Notifier {
     return names;
   }
 
-  bool get canMove => account?.provider == 'imap' && provider.can('move') && mailbox == 'inbox';
+  bool get canMove => _imapFolders(account?.provider ?? '') && provider.can('move') && mailbox == 'inbox';
+
+  static bool _imapFolders(String provider) => provider == 'imap' || provider == 'outlook';
 
   /// Moves the targets out of the inbox into [folder] (IMAP).
   Future<void> moveTo(String folder) async {

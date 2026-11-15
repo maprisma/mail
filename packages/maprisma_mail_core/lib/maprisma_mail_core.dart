@@ -11,6 +11,7 @@ export 'src/desktop_look.dart';
 export 'src/i18n.dart';
 export 'src/models.dart';
 export 'src/notifier.dart';
+export 'src/oauth.dart';
 export 'src/paths.dart';
 export 'src/registry_lock.dart';
 export 'src/rpc/client.dart';

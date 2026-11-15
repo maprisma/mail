@@ -49,6 +49,8 @@ final class SettingsStore {
         'ai_accounts' => v is Map && v.length <= 200 && v.entries.every((e) => e.key is String && const {'off', 'local', 'helper'}.contains(e.value)),
         'ai_tone' => v is String && const {'mine', 'direct', 'warm', 'formal'}.contains(v),
         'ai_debug_log' => v is bool,
+        // The last Microsoft Application (client) ID (a public client: not a secret).
+        'microsoft_client_id' => v is String && (v.isEmpty || RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(v)),
         _ => true,
       };
 

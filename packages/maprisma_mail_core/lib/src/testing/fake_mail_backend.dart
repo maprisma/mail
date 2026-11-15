@@ -70,6 +70,53 @@ final class FakeMailBackend implements RpcCaller {
 
   /// A password the fake IMAP/JMAP server accepts (others: mail_auth_failed).
   String acceptedSecret = 'app-password';
+
+  // --- OAuth (no Google or Microsoft: answers in their shapes) ---------------------------------
+  /// The address Google's profile names after a sign-in.
+  String googleEmail = 'me@gmail.com';
+
+  /// auth.poll answers pending this many times before the flow finishes.
+  int googlePendingPolls = 1;
+
+  /// auth.poll fails with this code instead of finishing (e.g. auth_missing_scope).
+  String? googlePollError;
+
+  /// The token endpoint's error for the code exchange (e.g. invalid_client): status 400.
+  String? googleTokenError;
+
+  /// Loopback ports already taken (auth.begin: auth_port_unavailable).
+  final busyPorts = <int>{};
+
+  /// Running Google flows (id → polls left) and the ones cancelled.
+  final googleFlows = <String, int>{};
+  final cancelledFlows = <String>[];
+  int _flows = 0;
+
+  /// Who enters Microsoft's code (the id token's preferred_username), and their object id.
+  String microsoftUser = 'me@outlook.com';
+  String microsoftObjectId = 'oid-1';
+
+  /// The token endpoint answers authorization_pending this many times per code.
+  int microsoftPendingPolls = 1;
+
+  /// The token endpoint's error instead of tokens (e.g. invalid_client, expired_token).
+  String? microsoftTokenError;
+  String microsoftErrorDescription = '';
+
+  /// The device-code endpoint's error (e.g. invalid_client with AADSTS7000218).
+  String? microsoftDeviceError;
+
+  /// The scopes the mail grant lists ('' = Microsoft's usual full names).
+  String? microsoftMailScope;
+
+  /// Outlook's IMAP refuses the token (IMAP switched off in Outlook.com).
+  bool outlookImapOff = false;
+
+  /// Microsoft Graph has its consent (auth.token resource graph works).
+  bool graphConsented = false;
+
+  /// The codes handed out (by device code) and how often each was polled.
+  final deviceCodes = <String, ({bool graph, int polls})>{};
   final _notes = StreamController<RpcNotification>.broadcast(sync: true);
   Stream<RpcNotification> get notifications => _notes.stream;
 
@@ -90,6 +137,12 @@ final class FakeMailBackend implements RpcCaller {
   }
 
   void notify(String method, Map<String, Object?> params) => _notes.add(RpcNotification(method, params));
+
+  /// The Google client of each flow (auth.begin's clientId).
+  final flowClients = <String, String>{};
+
+  /// kind/accountId, plus /clientId for the OAuth refresh tokens.
+  static String _secretKey(Map<String, Object?> p) => '${p['kind']}/${p['accountId']}${p['clientId'] != null ? '/${p['clientId']}' : ''}';
 
   String _id(Map<String, dynamic> a) {
     final provider = asText(a['provider']);
@@ -193,7 +246,14 @@ final class FakeMailBackend implements RpcCaller {
               },
               'nativeSync': true,
             };
-        return {'imap': p(false), 'jmap': p(true, spam: true), 'gmail': p(true, spam: true), 'outlook': p(false), 'hey': p(false)};
+        // Gmail as omamail's: labels, no Archive mailbox (archive takes INBOX away).
+        final gmail = p(true, spam: true);
+        (gmail['queries'] as Map).remove('archive');
+        (gmail['queries'] as Map)['inbox'] = 'in:inbox';
+        (gmail['queries'] as Map)['unread'] = 'in:inbox is:unread';
+        final outlook = p(false);
+        (outlook['capabilities'] as Map)['move'] = true;
+        return {'imap': p(false), 'jmap': p(true, spam: true), 'gmail': gmail, 'outlook': outlook, 'hey': p(false)};
       case 'accounts.list':
         return {
           'accounts': [for (final a in accounts) {'id': _id(a), 'email': a['email'], 'provider': a['provider'] ?? 'gmail', 'label': a['label'] ?? '', 'pending': false}],
@@ -210,15 +270,106 @@ final class FakeMailBackend implements RpcCaller {
         }
         return {'revision': 'r$_revision'};
       case 'credentials.put':
-        secrets['${params['kind']}/${params['accountId']}'] = params['secret'] as String;
+        secrets[_secretKey(params)] = params['secret'] as String;
         return {'stored': true};
       case 'credentials.get':
-        final secret = secrets['${params['kind']}/${params['accountId']}'];
+        final secret = secrets[_secretKey(params)];
         return secret == null ? {'found': false} : {'found': true, 'secret': secret};
       case 'credentials.delete':
-        secrets.remove('${params['kind']}/${params['accountId']}');
+        secrets.remove(_secretKey(params));
         return {'deleted': true};
+      case 'auth.begin':
+        if (asText(params['clientId']).isEmpty || params['port'] is! int) throw RpcError(-32000, 'invalid_params', method);
+        if (busyPorts.contains(params['port'])) throw RpcError(-32000, 'auth_port_unavailable', method);
+        final flow = 'flow-${++_flows}';
+        googleFlows[flow] = googlePendingPolls;
+        flowClients[flow] = asText(params['clientId']);
+        return {'id': flow, 'url': 'https://accounts.google.com/o/oauth2/v2/auth?client_id=${Uri.encodeQueryComponent(asText(params['clientId']))}&redirect_uri=http%3A%2F%2F127.0.0.1%3A${params['port']}%2Foauth2callback'};
+      case 'auth.poll':
+        final flow = asText(params['id']);
+        final left = googleFlows[flow];
+        if (left == null) throw RpcError(-32000, 'auth_flow_missing', method);
+        if (left > 0) {
+          googleFlows[flow] = left - 1;
+          return {'pending': true};
+        }
+        googleFlows.remove(flow);
+        final pollError = googlePollError;
+        if (pollError != null) throw RpcError(-32000, pollError, method);
+        final tokenError = googleTokenError;
+        if (tokenError != null) return {'status': 400, 'body': jsonEncode({'error': tokenError})};
+        secrets['google-refresh-token/${googleEmail.toLowerCase()}/${flowClients[flow]}'] = 'google-refresh';
+        return {
+          'status': 200,
+          'body': jsonEncode({'access_token': 'google-access', 'expires_in': 3599, 'scope': 'https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send', 'token_type': 'Bearer'}),
+          'profile': {'emailAddress': googleEmail, 'messagesTotal': 1, 'threadsTotal': 1, 'historyId': '1'},
+        };
+      case 'auth.cancel':
+        final flow = asText(params['id']);
+        if (googleFlows.remove(flow) == null) throw RpcError(-32000, 'auth_flow_missing', method);
+        cancelledFlows.add(flow);
+        return {'cancelled': true};
+      case 'auth.form':
+        final body = Uri.splitQueryString(asText(params['body']));
+        if (params['provider'] != 'outlook' || !const {'device', 'token'}.contains(params['endpoint'])) throw RpcError(-32602, 'invalid_params', method);
+        if (params['endpoint'] == 'device') {
+          final deviceError = microsoftDeviceError;
+          if (deviceError != null) return {'status': 400, 'body': jsonEncode({'error': deviceError, 'error_description': microsoftErrorDescription})};
+          final code = 'device-${deviceCodes.length + 1}';
+          deviceCodes[code] = (graph: (body['scope'] ?? '').contains('graph.microsoft.com'), polls: 0);
+          return {
+            'status': 200,
+            'body': jsonEncode({'device_code': code, 'user_code': 'ABCD-${1000 + deviceCodes.length}', 'verification_uri': 'https://microsoft.com/devicelogin', 'expires_in': 900, 'interval': 5, 'message': 'To sign in, …'}),
+          };
+        }
+        final code = body['device_code'] ?? '';
+        final known = deviceCodes[code];
+        if (known == null) return {'status': 400, 'body': jsonEncode({'error': 'bad_verification_code'})};
+        deviceCodes[code] = (graph: known.graph, polls: known.polls + 1);
+        if (known.polls < microsoftPendingPolls) return {'status': 400, 'body': jsonEncode({'error': 'authorization_pending'})};
+        final tokenError = microsoftTokenError;
+        if (tokenError != null) return {'status': 400, 'body': jsonEncode({'error': tokenError, 'error_description': microsoftErrorDescription})};
+        String part(Map<String, Object?> m) => base64Url.encode(utf8.encode(jsonEncode(m))).replaceAll('=', '');
+        final idToken = '${part({'alg': 'none'})}.${part({'preferred_username': microsoftUser, 'tid': 'tenant-1', 'oid': microsoftObjectId})}.';
+        if (known.graph) graphConsented = true;
+        return {
+          'status': 200,
+          'body': jsonEncode({
+            'token_type': 'Bearer',
+            'access_token': known.graph ? 'ms-graph-access' : 'ms-access',
+            'refresh_token': known.graph ? 'ms-graph-refresh' : 'ms-refresh',
+            'expires_in': 3600,
+            'scope': known.graph ? 'https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Calendars.ReadWrite' : (microsoftMailScope ?? 'https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send'),
+            'id_token': idToken,
+          }),
+        };
+      case 'auth.store' || 'auth.clear':
+        final id = asText(params['accountId']);
+        final entry = accounts.where((a) => _id(a) == id && a['provider'] == 'outlook').firstOrNull;
+        if (entry == null) throw RpcError(-32000, 'auth_account_missing', method);
+        if (entry['clientId'] != params['clientId']) throw RpcError(-32000, 'auth_client_invalid', method);
+        final key = 'outlook-refresh-token/$id/${params['clientId']}';
+        if (method == 'auth.clear') {
+          secrets.remove(key);
+          return {'saved': false, 'cleared': true};
+        }
+        secrets[key] = asText(params['token']);
+        return {'saved': true, 'cleared': false};
+      case 'auth.token':
+        final id = asText(params['accountId']);
+        if (!secrets.containsKey('outlook-refresh-token/$id/${accounts.where((a) => _id(a) == id).firstOrNull?['clientId']}')) throw RpcError(-32000, 'auth_signed_out', method);
+        if (params['resource'] == 'graph') {
+          if (!graphConsented) throw RpcError(-32000, 'auth_consent_required', method);
+          return {'access_token': 'ms-graph-access', 'expires_in': 60, 'scope': 'https://graph.microsoft.com/Mail.Send https://graph.microsoft.com/Calendars.ReadWrite'};
+        }
+        return {'access_token': 'ms-access', 'expires_in': 60, 'scope': 'https://outlook.office.com/IMAP.AccessAsUser.All https://outlook.office.com/SMTP.Send'};
+      case 'auth.invalidate' || 'gmail.invalidate':
+        return {'invalidated': true};
       case 'imap.request':
+        if (params['oauth'] == true) {
+          if (outlookImapOff || params['credential'] != 'ms-access') throw RpcError(-32000, 'mail_auth_failed', method);
+          return {'data': ''};
+        }
         final credential = params['credential'] as String;
         if (!credential.endsWith(':$acceptedSecret')) throw RpcError(-32000, 'mail_auth_failed', method);
         return {'data': ''};
