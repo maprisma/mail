@@ -9,7 +9,9 @@
 // Maprisma Mail's window: one instance (com.maprisma.Mail; a second start shows the first
 // window), a header bar titled "Maprisma Mail", and the "maprisma-mail/window" channel:
 // "titlebar" (dark or light, as the desktop's palette) and, to Dart, "open" with a second
-// start's words (`mailto:` later). `--toggle` (the bar icon, Maprisma Shell, the Launcher)
+// start's words (`--compose`, `--page settings`, `mailto:` later; the window comes up) and
+// "check" (a second start's `--check`, the bar icon's "Check for mail": the window stays as it
+// is, shown or hidden). `--toggle` (the bar icon, Maprisma Shell, the Launcher)
 // hides the window when it is shown (in front or not) and shows it otherwise. Dart calls
 // "hide" (Esc on the main page), "size" (the saved size), "geometry", "title" (with the unread
 // count) and "busy": while mail waits in the outbox, the close button hides the window instead
@@ -256,6 +258,9 @@ static gboolean my_application_local_command_line(GApplication* application,
     // A second start: the first one acts.
     if (toggle) {
       g_action_group_activate_action(G_ACTION_GROUP(application), "toggle", nullptr);
+    } else if (g_strv_length(self->dart_entrypoint_arguments) == 1 &&
+               g_strcmp0(self->dart_entrypoint_arguments[0], "--check") == 0) {
+      g_action_group_activate_action(G_ACTION_GROUP(application), "check", nullptr);
     } else if (g_strv_length(self->dart_entrypoint_arguments) > 0) {
       g_action_group_activate_action(G_ACTION_GROUP(application), "open",
                                      g_variant_new_strv(self->dart_entrypoint_arguments, -1));
@@ -296,6 +301,13 @@ static void open_activated(GSimpleAction* action, GVariant* parameter, gpointer 
   fl_method_channel_invoke_method(self->window_channel, "open", list, nullptr, nullptr, nullptr);
 }
 
+// A second start's --check: Dart checks every account; the window is not shown or raised.
+static void check_activated(GSimpleAction* action, GVariant* parameter, gpointer user_data) {
+  MyApplication* self = MY_APPLICATION(user_data);
+  if (self->window_channel == nullptr) return;
+  fl_method_channel_invoke_method(self->window_channel, "check", nullptr, nullptr, nullptr, nullptr);
+}
+
 // Implements GApplication::startup.
 static void my_application_startup(GApplication* application) {
   G_APPLICATION_CLASS(my_application_parent_class)->startup(application);
@@ -305,6 +317,9 @@ static void my_application_startup(GApplication* application) {
   g_autoptr(GSimpleAction) open = g_simple_action_new("open", G_VARIANT_TYPE_STRING_ARRAY);
   g_signal_connect(open, "activate", G_CALLBACK(open_activated), application);
   g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(open));
+  g_autoptr(GSimpleAction) check = g_simple_action_new("check", nullptr);
+  g_signal_connect(check, "activate", G_CALLBACK(check_activated), application);
+  g_action_map_add_action(G_ACTION_MAP(application), G_ACTION(check));
 }
 
 // Implements GApplication::shutdown.

@@ -1,0 +1,20 @@
+[Desktop Entry]
+Name=Maprisma Mail
+Comment=Click to open or close Maprisma Mail; the icon shows unread mail
+Type=Application
+Exec=maprisma-mail-applet
+Terminal=false
+Categories=COSMIC;
+Keywords=COSMIC;Applet;Mail;Email;Maprisma;
+Icon=io.github.ubruckhaus.CosmicMaprismaMail-symbolic
+NoDisplay=true
+X-CosmicApplet=true
+X-HostWaylandDisplay=true
+X-OverflowPriority=10
+Comment[de]=Klicken öffnet oder schließt Maprisma Mail; das Symbol zeigt ungelesene Nachrichten
+Comment[fr]=Cliquer ouvre ou ferme Maprisma Mail ; l’icône montre les messages non lus
+Comment[es]=Haz clic para abrir o cerrar Maprisma Mail; el icono muestra el correo sin leer
+Comment[it]=Clic per aprire o chiudere Maprisma Mail; l’icona mostra la posta non letta
+Comment[pt]=Clique para abrir ou fechar o Maprisma Mail; o ícone mostra o e-mail por ler
+Comment[nl]=Klik om Maprisma Mail te openen of te sluiten; het pictogram toont ongelezen mail
+Comment[pl]=Kliknij, aby otworzyć lub zamknąć Maprisma Mail; ikona pokazuje nieprzeczytaną pocztę

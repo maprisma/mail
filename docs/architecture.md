@@ -74,6 +74,18 @@ flutter_app (window, Flutter/GTK runner com.maprisma.Mail)
   first (IMAP: `imap.request` NOOP with the typed credential; JMAP: `jmap.verify`), then stored
   with `credentials.put` (Secret Service). The secret stored before (`credentials.get`) is put
   back, or the new one deleted, when `accounts.save` then fails.
+- **A refused sign-in** (`mail_auth_failed`, `jmap_unauthorized`) shows our message and, under the
+  password, what the server said and the provider's hint (the preset's help text, e.g. t-online's
+  separate e-mail password; else a general one). The server's words come from the JSON-RPC
+  error's `data` (`RpcError.data`), cleaned by `serverReason` (accounts.dart): one line, at most
+  160 characters, IMAP tag and NO/BAD dropped, the password, the user name, the address (and its
+  local part), any other address and long base64 runs replaced by `***`; a password under four
+  characters shows nothing. **omamail 0.11.0 sends no `data`**: its IMAP LOGIN maps a tagged
+  NO/BAD to the static `mail_auth_failed` (src/providers/imap/mod.rs `refused`, the error type is
+  `&'static str`) and drops the line, so today the setup says "<host> gave no reason." Showing
+  the server's text needs an upstream change (the NO line as error `data`); the app side is ready.
+- The address picks a preset of the built-in list (`presetForAddress`) without a lookup, and the
+  setup says so like a lookup's find: "t-online.de: servers found in Maprisma Mail's list."
 - Removing the last account deletes Maprisma Mail's own accounts.json (omamail refuses saving an
   empty registry and has no clear operation): under omamail's own registry lock (`flock` on
   `.accounts.lock`, taken via dart:ffi, registry_lock.dart) and only while `accounts.read`
@@ -158,8 +170,36 @@ Remove's box ("Also sign out") follows the same omamail rule as the password.
 - The message being written is a `DraftSession` held by the home page, not by the composer
   widget: Settings and rebuilds keep it; Compose, mailto, r/a/f and Alt+Z ask before replacing
   an edited one; while it is sent its fields are read-only and the send closes it when queued.
-- GTK runner: single instance, `--toggle`, `hide`, `size`/`geometry` (remembered size), `title`
+- GTK runner: single instance, `--toggle`, a second start's words to Dart (`open`: `--compose`,
+  `--page settings`; the window comes up), `--check` alone to Dart's `check` (every account is
+  checked, the window stays as it is), `hide`, `size`/`geometry` (remembered size), `title`
   (unread count), `busy` (close hides while the outbox has mail), `guard` (a message is open: the
   close button sends `close-request` to Dart, which finishes a running send, asks before
   dropping an edited draft, then calls `close`).
 - Layout modes: wide ≥ 1100 px, medium ≥ 720 px (icon rail), compact (tabs; list or reader).
+
+## Bar icon (bar/, Rust)
+
+The family's bar icon (maprisma-app §1 rule 4, §2): `maprisma-mail-tray` (SNI, KDE Plasma and
+Maprisma Shell on Hyprland; autostart `OnlyShowIn=KDE;Hyprland;`) and `maprisma-mail-applet`
+(COSMIC panel applet `io.github.ubruckhaus.CosmicMaprismaMail`), structured as Maprisma Price
+Watch's `bar/` crate.
+
+- **Clicks:** left = `maprisma-mail --toggle` (the runner's single instance: shown → hidden,
+  else shown and raised); tray middle = `--compose`; tray menu: Open Maprisma Mail, Compose,
+  Check for mail (`--check`), Settings… (`--page settings`), Quit tray. The applet's click toggles.
+  Programs are found next to the bar binary, then in ~/.local/bin, then on PATH; argv only.
+- **State:** the window writes `$XDG_RUNTIME_DIR/maprisma-mail/state.json`
+  (`{"version":1,"pid","unread","accounts","accounts_ok"}`, folder 0700, file 0600, replaced
+  atomically, only when a value changed; `BarStateFile`, core bar_state.dart) and removes it when
+  the app widget goes. `accounts_ok` = the backend started and no account's last check failed.
+  The bar reads it every 2 s (a tiny file in memory) and trusts it only while `/proc/<pid>/comm`
+  is `maprisma-mail` (a crash leaves the file); otherwise the window counts as closed.
+- **Icons** (packaging/bar, symbolic, `currentColor` + KDE `ColorScheme-Text`): plain
+  (`…CosmicMaprismaMail-symbolic`, closed or nothing unread), unread (`-unread-symbolic`, a dot;
+  the applet adds the count, the tray's tooltip says it), problem (`-problem-symbolic`, an account
+  could not be checked; the tray's SNI status is then NeedsAttention).
+- **Texts:** the bar's own (tooltip, menu) are in translations/*.json, built into the binaries
+  (bar/src/i18n.rs); tools/i18n-keys reads bar/src too. Language from Mail's settings.json.
+- Known limit: a click while the window is still starting shows it (the GTK single instance
+  sees a window that is not shown yet) instead of closing it once it appears.

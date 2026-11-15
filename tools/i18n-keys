@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Every interface text of Maprisma Mail: tr('…') / trf('…') literals in the app and the core,
-plus the presets' password names and help texts (translated where they are shown).
+"""Every interface text of Maprisma Mail: tr('…') / trf('…') literals in the app, the core and
+the bar icon (bar/src, Rust: tr("…") / trf("…")), plus the presets' password names and help texts (translated where they are shown).
   tools/i18n-keys            print the keys (one JSON list)
   tools/i18n-keys --check    exit 1 when a catalog misses a key (and list them)
 """
@@ -9,7 +9,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parent.parent
 pattern = re.compile(r"""\btrf?\(\s*(?:'((?:[^'\\]|\\.)*)'|"((?:[^"\\]|\\.)*)")""")
 keys = set()
-files = list((root / 'flutter_app/lib').rglob('*.dart')) + list((root / 'packages/maprisma_mail_core/lib').rglob('*.dart'))
+files = list((root / 'flutter_app/lib').rglob('*.dart')) + list((root / 'packages/maprisma_mail_core/lib').rglob('*.dart')) + list((root / 'bar/src').rglob('*.rs'))
 for f in files:
     if f.name == 'translations_generated.dart':
         continue

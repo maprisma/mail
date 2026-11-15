@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=Maprisma Mail tray
+Name[de]=Maprisma Mail im Systembereich
+Name[fr]=Icône de notification Maprisma Mail
+Name[es]=Bandeja de Maprisma Mail
+Name[it]=Area di notifica di Maprisma Mail
+Name[pt]=Bandeja do Maprisma Mail
+Name[nl]=Maprisma Mail in het systeemvak
+Name[pl]=Zasobnik Maprisma Mail
+Exec=maprisma-mail-tray
+Icon=io.github.ubruckhaus.CosmicMaprismaMail-symbolic
+Terminal=false
+OnlyShowIn=KDE;Hyprland;

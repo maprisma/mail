@@ -352,6 +352,19 @@ final class MailController extends Notifier {
     await load(quiet: messages.isNotEmpty);
   }
 
+  /// The bar icon's "Check for mail" (`maprisma-mail --check`): every account is checked; the
+  /// list shown reloads quietly.
+  Future<void> checkAccounts() async {
+    for (final a in List.of(accounts)) {
+      try {
+        await api.mailCheck(a.id);
+      } on RpcError {
+        // that account's watch reports its problem
+      }
+    }
+    if (account != null) await load(quiet: messages.isNotEmpty);
+  }
+
   /// j/k: moves the cursor; with [open] (the reader is showing) opens that message.
   Future<void> moveCursor(int delta, {bool? open}) async {
     if (messages.isEmpty) return;
@@ -1023,8 +1036,12 @@ final class MailController extends Notifier {
     notify();
   }
 
-  /// Unread in all accounts (the window title, later the bar icon).
+  /// Unread in all accounts (the window title and the bar icon).
   int get totalUnread => unread.values.fold(0, (a, b) => a + b);
+
+  /// Every account checks fine (the bar icon's problem state when not): the backend started and
+  /// no account's last check failed.
+  bool get accountsOk => startError.isEmpty && !checkErrors.keys.any((id) => accounts.any((a) => a.id == id));
 
   @override
   void dispose() {

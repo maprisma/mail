@@ -23,8 +23,16 @@ final windowShot = GlobalKey(debugLabel: 'window');
 /// Maprisma Mail's window in the desktop's colours and corners (re-read while it runs), with
 /// the family's Esc, F12, Language, Corners and remembered size.
 class MailApp extends StatefulWidget {
-  const MailApp({super.key, required this.services, this.look = const {}, this.relook = const Duration(seconds: 5), this.screenshots});
+  const MailApp({super.key, required this.services, this.look = const {}, this.relook = const Duration(seconds: 5), this.screenshots, this.words = const [], this.barState});
   final MailServices services;
+
+  /// The start's words (`--compose`, `--check`, `--page settings`); a second start's come
+  /// through the runner's "open" (and `--check` through its "check", which leaves the window
+  /// as it is).
+  final List<String> words;
+
+  /// Where the bar icon reads the unread count and the accounts' state (null: no bar file).
+  final BarStateFile? barState;
   final Map<String, dynamic> look;
 
   /// How often the look is read again; null: only on focus and a light/dark change.
@@ -48,6 +56,19 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
   WindowStyleWatcher? _windowStyle;
   String _title = '';
   bool _busy = false;
+
+  /// The start's words, kept until the mail has started (compose needs the accounts).
+  List<String> _pendingWords = const [];
+
+  /// The bar icon's words go to the main window; before the mail has started they wait.
+  void openWords(List<String> words) {
+    final h = home.currentState;
+    if (!widget.services.mail.started || h == null) {
+      _pendingWords = [..._pendingWords, ...words];
+    } else {
+      h.openWords(words);
+    }
+  }
 
   /// Esc that nothing took (rule 5a): leave a field, then Back (help, composer, settings,
   /// reader), then hide the window as `--toggle` does.
@@ -77,7 +98,8 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     configureLanguage(settings['language'] as String?);
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
-    AppWindow.listen(onCloseRequest: () async {
+    _pendingWords = List.of(widget.words);
+    AppWindow.listen(onOpen: openWords, onCheck: () => unawaited(widget.services.mail.checkAccounts()), onCloseRequest: () async {
       // a resize right before closing is saved first (the process may end)
       await _windowSize.flush();
       final h = home.currentState;
@@ -105,6 +127,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     HardwareKeyboard.instance.removeHandler(_f12);
     listenable.removeListener(_mailChanged);
     listenable.dispose();
+    widget.barState?.clear();
     _windowSize.dispose();
     _windowPlace.dispose();
     _relook?.cancel();
@@ -125,6 +148,13 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     if (mail.sending != _busy) {
       _busy = mail.sending;
       unawaited(AppWindow.busy(_busy));
+    }
+    // The bar icon: unread count and whether every account checks fine (written when it changed).
+    if (mail.started) widget.barState?.write(unread: count, accounts: mail.accounts.length, accountsOk: mail.accountsOk);
+    if (mail.started && _pendingWords.isNotEmpty) {
+      final words = _pendingWords;
+      _pendingWords = const [];
+      WidgetsBinding.instance.addPostFrameCallback((_) => openWords(words));
     }
   }
 

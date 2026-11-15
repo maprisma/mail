@@ -7,6 +7,14 @@
 #                                     omamail's source unchanged by tools/build-backend)
 # ~/.local/bin/maprisma-mail          link
 # ~/.local/share/applications         com.maprisma.Mail.desktop; the icon under icons/hicolor
+# The bar icon (bar/, Rust):
+# ~/.local/bin/maprisma-mail-tray      the tray for KDE Plasma and Hyprland
+# ~/.local/bin/maprisma-mail-applet    the COSMIC panel applet
+# ~/.local/share/applications/io.github.ubruckhaus.CosmicMaprismaMail.desktop   makes it an applet
+# ~/.config/autostart/io.github.ubruckhaus.CosmicMaprismaMail.Tray.desktop     the tray at login (KDE; Hyprland)
+# A running tray or applet keeps its old program until it is started again (tray: Quit tray, then
+# start maprisma-mail-tray; COSMIC: the panel restarts the applet when it is added again or at
+# the next login).
 #
 # A running copy is stopped first (found by its real program path); mail still waiting in its
 # outbox is then not sent (the backend cancels it), so close the window after sending first.
@@ -40,7 +48,11 @@ if (( build )); then
   "$root/tools/build-backend" "$bundle"
   install -m644 "$root/LICENSE" "$bundle/share/maprisma-mail/LICENSE"
   install -m644 "$root/THIRD_PARTY_NOTICES.md" "$bundle/share/maprisma-mail/THIRD_PARTY_NOTICES.md"
+  (cd "$root/bar" && cargo build --release >/dev/null)
 fi
+for f in maprisma-mail-tray maprisma-mail-applet; do
+  [[ -x $root/bar/target/release/$f ]] || { echo "missing in the build: bar/target/release/$f (run without --no-build)" >&2; exit 1; }
+done
 for f in maprisma-mail lib/libapp.so data/flutter_assets/version.json bin/omamail share/maprisma-mail/omamail-LICENSE; do
   [[ -e $bundle/$f ]] || { echo "missing in the build: $f (run without --no-build)" >&2; exit 1; }
 done
@@ -70,6 +82,27 @@ ln -sfn "$lib/maprisma-mail" "$bin/maprisma-mail"
 { grep -v '^Exec=' "$root/packaging/com.maprisma.Mail.desktop"; printf 'Exec=%s\n' "$(exec_of "$bin/maprisma-mail")"; } > "$data/applications/com.maprisma.Mail.desktop.tmp.$$"
 mv -f "$data/applications/com.maprisma.Mail.desktop.tmp.$$" "$data/applications/com.maprisma.Mail.desktop"
 install -m644 "$root/packaging/com.maprisma.Mail.svg" "$icons/com.maprisma.Mail.svg"
+
+# The bar icon: a running program keeps its file mapped, so install next to it and rename over it.
+for f in maprisma-mail-tray maprisma-mail-applet; do
+  install -m755 "$root/bar/target/release/$f" "$bin/.$f.new"
+  mv -f "$bin/.$f.new" "$bin/$f"
+done
+for icon in "$root"/packaging/bar/*.svg; do
+  install -m644 "$icon" "$icons/$(basename "$icon")"
+done
+# Desktop Exec values have two escaping layers (exec_of); every other line is kept.
+entry() {
+  local source=$1 target=$2 program=$3 line
+  mkdir -p "$(dirname "$target")"
+  while IFS= read -r line; do
+    if [[ $line == Exec=* ]]; then printf 'Exec=%s\n' "$(exec_of "$bin/$program")"; else printf '%s\n' "$line"; fi
+  done < "$source" > "$target.tmp.$$"
+  mv -f "$target.tmp.$$" "$target"
+}
+bar_id=io.github.ubruckhaus.CosmicMaprismaMail
+entry "$root/packaging/bar/$bar_id.desktop" "$data/applications/$bar_id.desktop" maprisma-mail-applet
+entry "$root/packaging/bar/$bar_id.Tray.desktop" "${XDG_CONFIG_HOME:-$HOME/.config}/autostart/$bar_id.Tray.desktop" maprisma-mail-tray
 command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -f -t "$data/icons/hicolor" >/dev/null 2>&1 || true
 command -v update-desktop-database >/dev/null && update-desktop-database "$data/applications" >/dev/null 2>&1 || true
 echo "Installed Maprisma Mail into $lib"

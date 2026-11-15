@@ -8,7 +8,8 @@ import 'services.dart';
 import 'window.dart';
 import 'window_size.dart';
 
-/// `maprisma-mail`: the window. The backend (`omamail serve`, bundled as bin/omamail) starts
+/// `maprisma-mail [--compose | --check | --page settings]`: the window (`--toggle`, the bar
+/// icon's click, is the runner's own). The backend (`omamail serve`, bundled as bin/omamail) starts
 /// with it and ends with it; MAPRISMA_MAIL_BACKEND names another build.
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -20,6 +21,6 @@ Future<void> main(List<String> args) async {
   if (size != null) unawaited(AppWindow.resize(size.$1, size.$2));
   final look = await desktopLook(LookContext()).catchError((_) => <String, dynamic>{});
   final services = await MailServices.start(paths: paths);
-  runApp(MailApp(services: services, look: look));
+  runApp(MailApp(services: services, look: look, words: args, barState: BarStateFile.fromEnvironment()));
   unawaited(services.mail.start());
 }

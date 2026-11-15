@@ -4,11 +4,14 @@ import 'package:flutter/services.dart';
 abstract final class AppWindow {
   static const _channel = MethodChannel('maprisma-mail/window');
 
-  /// Calls from the runner: a second start's words ("open", later mailto: links) and the close
+  /// Calls from the runner: a second start's words ("open": `--compose`, `--page settings`,
+  /// later mailto: links), "check" (`--check`, the window stays as it is) and the close
   /// button while [guard] is on ("close-request").
-  static void listen({void Function(List<String> words)? onOpen, Future<void> Function()? onCloseRequest}) {
+  static void listen({void Function(List<String> words)? onOpen, void Function()? onCheck, Future<void> Function()? onCloseRequest}) {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'open' && call.arguments is List) onOpen?.call([for (final w in call.arguments as List) '$w']);
+      // `maprisma-mail --check` while the window runs (the bar icon's menu): shown or not.
+      if (call.method == 'check') onCheck?.call();
       if (call.method == 'close-request') {
         final handler = onCloseRequest;
         if (handler == null) {

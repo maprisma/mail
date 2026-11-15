@@ -34,7 +34,7 @@ const lightLook = {
   'is_dark': false,
 };
 
-Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Map<String, dynamic> look = darkLook, Size size = const Size(1280, 800), Map<String, Object?> settings = const {}, bool start = true, MailAi Function(Directory dir, SettingsStore store)? ai, void Function(String url)? openUrl, OAuthClientStore? clients, Future<void> Function(Duration)? signInPause}) async {
+Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Map<String, dynamic> look = darkLook, Size size = const Size(1280, 800), Map<String, Object?> settings = const {}, bool start = true, MailAi Function(Directory dir, SettingsStore store)? ai, void Function(String url)? openUrl, OAuthClientStore? clients, Future<void> Function(Duration)? signInPause, List<String> words = const [], BarStateFile? barState}) async {
   configureLanguage('en');
   // Never the network: the lookup by address finds nothing unless a test says otherwise.
   SetupPageState.lookup = (_) async => null;
@@ -69,7 +69,7 @@ Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Ma
     stateHome: '${dir.path}/state-home',
   );
   final w = TestWindow(fake, services, dir);
-  await tester.pumpWidget(MailApp(key: UniqueKey(), services: services, look: look, relook: null, screenshots: '${dir.path}/shots'));
+  await tester.pumpWidget(MailApp(key: UniqueKey(), services: services, look: look, relook: null, screenshots: '${dir.path}/shots', words: words, barState: barState));
   if (start) {
     await tester.runAsync(() => mail.start());
     await tester.pumpAndSettle();

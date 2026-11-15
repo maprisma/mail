@@ -29,3 +29,4 @@ export 'src/ai/tone.dart';
 export 'src/ai/word_diff.dart';
 export 'src/ai/action_log.dart';
 export 'src/autoconfig.dart';
+export 'src/bar_state.dart';

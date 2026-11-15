@@ -22,9 +22,11 @@ IMAP/SMTP, JMAP, MIME, sanitising, outbox and caching work this app stands on. S
   Alt+1–0, ?, Esc (plus F5, Ctrl+, and F12).
 - Unread counts from omamail's background checks (IMAP IDLE), in the sidebar and window title.
 - 8 languages, Settings › Language, Corners, F12 screenshots, remembered window size.
+- Bar icon: a tray on KDE Plasma and Hyprland, a panel applet on COSMIC; a click shows or hides
+  the window, the icon shows unread mail and accounts that could not be checked; the tray's menu
+  has Compose, Check for mail and Settings (`maprisma-mail --compose | --check | --page settings`).
 
-Not yet: AI, Gmail OAuth, Outlook, HEY, invitations, unsubscribe, bar icon, Maprisma Settings
-entry, import from omamail. See [docs/plan.md](docs/plan.md).
+Not yet: HEY, invitations, unsubscribe, Maprisma Settings entry, import from omamail. See [docs/plan.md](docs/plan.md).
 
 ## Build and run
 
@@ -38,7 +40,8 @@ flutter_app/build/linux/x64/release/bundle/maprisma-mail
 ```
 
 `tools/install-local` does all of it and installs into `~/.local/lib/maprisma-mail` with a desktop
-entry `com.maprisma.Mail`. `MAPRISMA_MAIL_BACKEND` runs another backend build.
+entry `com.maprisma.Mail`, plus the bar icon (`bar/`, `cargo build --release`):
+`maprisma-mail-tray` (autostart on KDE and Hyprland) and `maprisma-mail-applet` (COSMIC). `MAPRISMA_MAIL_BACKEND` runs another backend build.
 
 **Try it without a real account:** `tools/demo-sandbox` runs the built app in a throw-away home
 with a private keyring and a local fake IMAP/SMTP server holding a few messages.
@@ -59,6 +62,7 @@ unset DISPLAY
 (cd flutter_app && flutter test)                # widgets, keys, languages
 MAPRISMA_SHOTS=$PWD/shots flutter test test/screenshot_test.dart   # offscreen pictures (in flutter_app)
 tools/i18n-keys --check
+(cd bar && cargo test)                          # the bar icon's decisions (never starts the tray)
 ```
 
 The end-to-end test runs the real backend against a private dbus + gnome-keyring and the local

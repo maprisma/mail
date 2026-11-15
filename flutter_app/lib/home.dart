@@ -291,6 +291,27 @@ class MailHomeState extends State<MailHome> {
         page = SidePage.settings;
       });
 
+  /// A start's words (the bar icon's menu; a second start's come through the runner's "open"):
+  /// `--compose` a new message (the one being written stays and comes to the front), `--check`
+  /// every account, `--page settings`.
+  void openWords(List<String> words) {
+    for (var i = 0; i < words.length; i++) {
+      switch (words[i]) {
+        case '--compose':
+          if (session == null) {
+            unawaited(compose());
+          } else if (page != SidePage.none) {
+            setState(() => page = SidePage.none);
+          }
+        case '--check':
+          unawaited(mail.checkAccounts());
+        case '--page' when i + 1 < words.length:
+          final name = words[++i];
+          if (name == 'settings') openSettings();
+      }
+    }
+  }
+
   void openSetup() => setState(() => page = SidePage.setup);
 
   void _scrollReader(double by) {

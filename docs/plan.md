@@ -5,7 +5,7 @@ The steps of [proposal.md](proposal.md) (decisions of 2026-11-13 at its top).
 | Step | What | Status |
 |---|---|---|
 | 1 | Daily use with IMAP/JMAP and Gmail by app password: backend bundle, core + contract tests, accounts, three columns, threads, reader, keys, theme, composer with outbox and undo, 8 languages | **done** (2026-11-13, branch `main`) |
-| 2 | Gmail OAuth, Outlook, HEY; invitations; phishing warning; unsubscribe; bar icon with unread count; import from omamail | **partly** — Gmail OAuth and Outlook/Microsoft 365 done (2026-11-15, branch `google-microsoft`); the rest open |
+| 2 | Gmail OAuth, Outlook, HEY; invitations; phishing warning; unsubscribe; bar icon with unread count; import from omamail | **partly** — Gmail OAuth and Outlook/Microsoft 365 done (2026-11-15, branch `google-microsoft`); bar icon with unread count done (2026-11-15, branch `bar-icon`); the rest open |
 | 3 | AI on one thread (sanitiser, summary, reply/rewrite as diffs, my tone, AI log, per-account switch, mic) | **done** (2026-11-15, branch `step-3-ai`) |
 | 4 | Ask AI with chips; search in your own words | open |
 | 5 | Family: Manager catalog entry, packaging, publishing `maprisma/mail` | open |
@@ -40,9 +40,25 @@ The steps of [proposal.md](proposal.md) (decisions of 2026-11-13 at its top).
   locally by subject/In-Reply-To (omamail has no IMAP threads).
 - "Move to" (v) only for IMAP from the inbox (mail.act has no move; JMAP move is off in omamail).
 - No drafts saving to the server, no attachments in the composer, no search syntax help yet.
-- No bar icon yet: Esc hides the window; starting the app again shows it.
+- ~~No bar icon yet~~ — done 2026-11-15 (branch `bar-icon`): tray for KDE/Hyprland, COSMIC applet,
+  unread count and problem state from the window's state file (docs/architecture.md, "Bar icon").
 - Stopping the app (or `tools/install-local`) while mail waits in the outbox cancels that mail
   (omamail cancels queued entries at shutdown); the close button therefore hides while busy.
+
+## Bar icon and sign-in reasons (2026-11-15, branch `bar-icon`)
+
+- Uwe: "why the server refused. you should find the right server by email address automatically,
+  and add a bar icon to toggle Mail".
+- Setup: a refused password shows "<host> answered: “…”" (the server's words, cleaned: no
+  password, user name or address) or "<host> gave no reason." plus the provider's hint (t-online:
+  the separate e-mail password of the Telekom e-mail center). omamail 0.11.0 drops the server's
+  NO line, so the words need an upstream change; until then the second form shows.
+- Setup: a known provider's address says "t-online.de: servers found in Maprisma Mail's list."
+  (Google/Microsoft: "…found in Maprisma Mail's list: sign in in your browser.").
+- Bar icon: `bar/` crate (tray + applet), state file, `--compose`, `--check`, `--page settings`;
+  tools/install-local builds and installs it (tray, applet, icons, applet entry, tray autostart).
+- Maprisma Settings' catalog entry for Mail still needs its `BarIcon(...)` (not done here: another
+  repo).
 
 ## Step 3 in detail (2026-11-15)
 
