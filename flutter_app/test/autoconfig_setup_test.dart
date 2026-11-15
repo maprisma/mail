@@ -1,0 +1,48 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_mail/setup_page.dart';
+import 'package:maprisma_mail_core/maprisma_mail_core.dart';
+import 'package:maprisma_mail_core/testing.dart';
+
+import 'helpers.dart';
+
+SetupPageState page(WidgetTester tester) => tester.state<SetupPageState>(find.byType(SetupPage));
+
+Future<void> typeAddress(WidgetTester tester, String address) async {
+  await tester.enterText(find.byKey(const ValueKey('setup-email')), address);
+  await tester.pump(const Duration(milliseconds: 800));
+  await settle(tester);
+}
+
+void main() {
+  FakeMailBackend empty() => FakeMailBackend()..registry = {'version': 1, 'accounts': [], 'activeId': ''};
+
+  testWidgets('an address at an unknown provider: its servers are filled in and the source named', (tester) async {
+    await openWindow(tester, backend: empty());
+    SetupPageState.lookup = (a) async => const FoundServers(by: FoundBy.ispdb, imapHost: 'imap.example.net', smtpHost: 'smtp.example.net', smtpPort: 587, smtpStartTls: true, username: 'ada', providerName: 'Example Mail');
+    await typeAddress(tester, 'ada@example.net');
+    expect(find.text("Example Mail: servers found in Thunderbird's provider list."), findsOneWidget);
+    expect(page(tester).imapHost.text, 'imap.example.net');
+    expect(page(tester).smtpPort.text, '587');
+    expect(page(tester).user.text, 'ada');
+    expect(page(tester).preset.id, 'imap');
+  });
+
+  testWidgets('Google Workspace and Microsoft 365 domains switch to their sign-in', (tester) async {
+    await openWindow(tester, backend: empty());
+    SetupPageState.lookup = (a) async => FoundServers(by: FoundBy.mx, hint: a.endsWith('contoso.com') ? SignInHint.microsoft : SignInHint.google);
+    await typeAddress(tester, 'ada@company.example');
+    expect(find.textContaining('is at Google Workspace'), findsOneWidget);
+    await typeAddress(tester, 'ada@contoso.com');
+    expect(find.textContaining('is at Microsoft 365'), findsOneWidget);
+    expect(page(tester).preset.id, 'microsoft');
+    expect(page(tester).microsoftWork, isTrue);
+  });
+
+  testWidgets('nothing found: the server fields open, nothing guessed', (tester) async {
+    await openWindow(tester, backend: empty());
+    await typeAddress(tester, 'ada@nowhere.example');
+    expect(find.byKey(const ValueKey('setup-found')), findsOneWidget);
+    expect(page(tester).imapHost.text, '');
+  });
+}

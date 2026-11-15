@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -42,6 +43,15 @@ class SetupPageState extends State<SetupPage> {
   bool microsoftWork = false, graphSend = false, changeGoogleClient = false, showMicrosoftSteps = false;
   String problem = '';
 
+  /// What the lookup by address found ('' = nothing or not looked up), and its generation.
+  String found = '';
+  bool looking = false;
+  int _lookup = 0;
+  Timer? _lookupTimer;
+
+  /// Tests: the lookup (default: [findServers], network).
+  static Future<FoundServers?> Function(String address) lookup = findServers;
+
   /// The browser sign-in while it runs.
   SignInFlow? flow;
 
@@ -74,6 +84,7 @@ class SetupPageState extends State<SetupPage> {
   void dispose() {
     // Leaving the page (Back) ends a running sign-in.
     _disposed = true;
+    _lookupTimer?.cancel();
     flow?.cancel();
     for (final c in [email, name, secret, user, imapHost, imapPort, smtpHost, smtpPort, jmapServer, googleClient, microsoftClient]) {
       c.dispose();
@@ -93,6 +104,10 @@ class SetupPageState extends State<SetupPage> {
 
   void _choose(AccountPreset p) => setState(() {
         _presetChosen = true;
+        _lookupTimer?.cancel();
+        _lookup++;
+        looking = false;
+        found = '';
         _apply(p);
         problem = '';
       });
@@ -101,7 +116,69 @@ class SetupPageState extends State<SetupPage> {
   void _guess() {
     if (_presetChosen || busy) return;
     final p = presetForAddress(email.text);
-    if (p != null && p.id != preset.id) setState(() => _apply(p));
+    if (p != null) {
+      _lookupTimer?.cancel();
+      _lookup++;
+      if (p.id != preset.id || found.isNotEmpty || looking) {
+        setState(() {
+          _apply(p);
+          found = '';
+          looking = false;
+        });
+      }
+      return;
+    }
+    // Another domain: look its servers up once typing pauses.
+    _lookupTimer?.cancel();
+    final address = email.text.trim();
+    if (!validEmail(address)) return;
+    _lookupTimer = Timer(const Duration(milliseconds: 700), () => unawaited(_findServers(address)));
+  }
+
+  /// The servers of [address] (the provider's autoconfig, Thunderbird's ISPDB, MX, SRV).
+  Future<void> _findServers(String address) async {
+    final gen = ++_lookup;
+    setState(() => looking = true);
+    FoundServers? f;
+    try {
+      f = await lookup(address);
+    } on Object {
+      f = null;
+    }
+    if (_disposed || gen != _lookup || _presetChosen || busy || email.text.trim() != address) return;
+    setState(() {
+      looking = false;
+      if (f == null) {
+        found = tr('No settings found for this address: enter the servers below.');
+        _apply(presetById('imap'));
+        return;
+      }
+      switch (f.hint) {
+        case SignInHint.google:
+          _apply(presetById('google'));
+          found = trf('{0} is at Google Workspace: sign in with Google.', [domainOf(address)]);
+        case SignInHint.microsoft:
+          _apply(presetById('microsoft'));
+          microsoftWork = true;
+          found = trf('{0} is at Microsoft 365: sign in with Microsoft (work or school account).', [domainOf(address)]);
+        case SignInHint.none:
+          _apply(presetById('imap'));
+          imapHost.text = f.imapHost;
+          imapPort.text = '${f.imapPort}';
+          smtpHost.text = f.smtpHost;
+          smtpPort.text = '${f.smtpPort}';
+          user.text = f.username.toLowerCase() == address.toLowerCase() ? '' : f.username;
+          advanced = false;
+          final from = switch (f.by) {
+            FoundBy.provider => tr('the provider\'s own settings'),
+            FoundBy.ispdb => tr('Thunderbird\'s provider list'),
+            FoundBy.mx => tr('the domain\'s mail host'),
+            FoundBy.srv => tr('the domain\'s DNS records'),
+            FoundBy.preset => tr('Maprisma Mail\'s list'),
+          };
+          found = f.providerName.isEmpty ? trf('Servers found in {0}.', [from]) : trf('{0}: servers found in {1}.', [f.providerName, from]);
+      }
+    });
   }
 
   void _open(String url) {
@@ -330,6 +407,7 @@ class SetupPageState extends State<SetupPage> {
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               field('setup-email', emailLabel, email, type: TextInputType.emailAddress, hint: emailHint),
+              ?_foundLine(context),
               field('setup-name', tr('Your name (shown to recipients)'), name),
             ],
           ),
@@ -436,6 +514,7 @@ class SetupPageState extends State<SetupPage> {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             field('setup-email', tr('E-mail address'), email, type: TextInputType.emailAddress, hint: 'name@example.org'),
+            ?_foundLine(context),
             field('setup-name', tr('Your name (shown to recipients)'), name),
             field('setup-secret', secretName, secret,
                 obscure: !showSecret,
@@ -495,6 +574,25 @@ class SetupPageState extends State<SetupPage> {
               ),
       ),
     ];
+  }
+
+  /// "Servers found in …" under the address (or a small spinner while looking).
+  Widget? _foundLine(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final style = Theme.of(context).textTheme.bodySmall?.copyWith(color: scheme.onSurfaceVariant);
+    if (looking) {
+      return Padding(
+        key: const ValueKey('setup-looking'),
+        padding: const EdgeInsets.only(bottom: AppSpace.sm),
+        child: Row(children: [const SizedBox(width: 12, height: 12, child: CircularProgressIndicator(strokeWidth: 1.5)), const SizedBox(width: AppSpace.sm), Text(tr('Looking up the mail servers…'), style: style)]),
+      );
+    }
+    if (found.isEmpty) return null;
+    return Padding(
+      key: const ValueKey('setup-found'),
+      padding: const EdgeInsets.only(bottom: AppSpace.sm),
+      child: Text(found, style: style),
+    );
   }
 
   /// The card shown while the browser sign-in runs: the page it went to (to open it again) and,
