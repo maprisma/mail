@@ -1,0 +1,410 @@
+/// Mail's AI (docs/proposal.md, "AI: rules"): every call is started by the user, runs in the
+/// background, can be cancelled, is cancelled when another thread opens, and a summary is cached
+/// per thread and latest message. The helper is the shared one (Maprisma Settings › AI) or a
+/// local model, as the account's switch and the shared rules (mail_rules.dart) allow.
+///
+/// The AI log keeps the exact prompts **in memory**; the optional debug log (setting
+/// `ai_debug_log`) keeps them for 24 hours in `~/.local/state/maprisma-mail/ai-log.jsonl` (0600).
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:path/path.dart' as p;
+
+import '../i18n.dart';
+import '../notifier.dart';
+import '../private_files.dart';
+import 'ask_ai.dart';
+import 'mail_rules.dart';
+import 'prompts.dart';
+import 'sanitize.dart';
+import 'shared_ai.dart';
+import 'tone.dart';
+
+/// What an AI job does.
+enum AiKind { summary, reply, rewrite, tone }
+
+/// One entry of the AI log.
+final class AiLogEntry {
+  AiLogEntry({required this.kind, required this.helperId, required this.helperName, required this.accountId, required this.prompt, required this.local}) : time = DateTime.now();
+  final DateTime time;
+  final AiKind kind;
+  final String helperId, helperName, accountId, prompt;
+  final bool local;
+  String result = 'running';
+  int answerBytes = 0;
+  int get promptBytes => utf8.encode(prompt).length;
+
+  Map<String, dynamic> toJson() => {
+        'time': time.toUtc().toIso8601String(),
+        'kind': kind.name,
+        'helper': helperId,
+        'account': accountId,
+        'local': local,
+        'result': result,
+        'prompt': prompt,
+        'answer_bytes': answerBytes,
+      };
+}
+
+/// Why an AI call can't run (shown as it is).
+final class AiUnavailable implements Exception {
+  AiUnavailable(this.message, {this.settings = false});
+  final String message;
+
+  /// The fix is in Maprisma Settings › AI.
+  final bool settings;
+  @override
+  String toString() => message;
+}
+
+/// A helper that can answer, as the account may use it.
+typedef ReadyHelper = ({String id, String name, bool local});
+
+/// Reads one message for the AI: omamail's `reader.open` view (never marks read).
+typedef OpenView = Future<Map<String, dynamic>> Function(String accountId, String messageId);
+
+final class MailAi extends Notifier {
+  MailAi({
+    required this.home,
+    required this.environment,
+    required this.sharedSettingsFile,
+    required this.stateDir,
+    required this.accountSetting,
+    required this.debugLog,
+    AskRunner? runner,
+    this.askOverride,
+    this.statesOverride,
+  }) : runner = runner ?? AskRunner(home: home, environment: environment);
+
+  /// Tests: answers instead of a real helper, and helper states instead of looking.
+  final Future<String> Function(String helperId, String prompt)? askOverride;
+  final List<Map<String, dynamic>> Function()? statesOverride;
+
+  final String home, sharedSettingsFile, stateDir;
+  final Map<String, String> environment;
+  final AskRunner runner;
+
+  /// The account's own switch ('off' | 'local' | 'helper').
+  final String Function(String accountId) accountSetting;
+
+  /// Whether the 24-hour debug log is on.
+  final bool Function() debugLog;
+
+  final log = <AiLogEntry>[];
+  static const logMax = 50;
+
+  /// The running job: its kind and key (thread or draft), else null.
+  ({AiKind kind, String key, String helperName})? running;
+  String lastError = '';
+  ({AiKind kind, String key})? lastErrorFor;
+
+  final _summaries = <String, ThreadSummary>{};
+  List<Map<String, dynamic>>? _states;
+  DateTime _statesAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  MailRules get rules => MailRules.read(sharedSettingsFile);
+
+  /// Helper states (installed, signed in, local), at most once a minute.
+  Future<List<Map<String, dynamic>>> helperStatesCached({bool fresh = false}) async {
+    if (statesOverride != null) return statesOverride!();
+    if (!fresh && _states != null && DateTime.now().difference(_statesAt) < const Duration(minutes: 1)) return _states!;
+    _states = await helperStates(home, environment);
+    _statesAt = DateTime.now();
+    return _states!;
+  }
+
+  /// The helper this account may use now, or why none.
+  Future<ReadyHelper> helperFor(String accountId) async {
+    final r = rules;
+    final mode = effectiveAccountAi(accountAiFrom(accountSetting(accountId)), r);
+    if (mode == AccountAi.off) throw AiUnavailable(tr('AI is off for this account (Settings › AI in Maprisma Mail).'));
+    final states = await helperStatesCached();
+    final ready = [
+      for (final s in states)
+        if (s['installed'] == true && s['signed_in'] == true && (mode == AccountAi.helper || s['local'] == true)) s,
+    ];
+    if (ready.isEmpty) {
+      if (mode == AccountAi.local) {
+        throw AiUnavailable(
+          r.online ? tr('No local model is set up, and this account may only use one.') : tr('Sending mail to online AI is switched off in Maprisma Settings › AI, and no local model is set up.'),
+          settings: !r.online,
+        );
+      }
+      throw AiUnavailable(tr('No AI helper is installed and signed in (Maprisma Settings › AI).'), settings: true);
+    }
+    final choice = readSharedHelper(sharedSettingsFile);
+    final id = resolveSharedHelper(choice, [for (final s in ready) '${s['id']}'])!;
+    final s = ready.firstWhere((x) => x['id'] == id);
+    return (id: id, name: '${s['name']}', local: s['local'] == true);
+  }
+
+  /// The cached summary of [threadKey] at its latest message [latestId].
+  ThreadSummary? cachedSummary(String threadKey, String latestId) => _summaries['$threadKey|$latestId'];
+
+  bool isRunning(AiKind kind, String key) => running?.kind == kind && running?.key == key;
+
+  void cancel() {
+    if (running == null) return;
+    runner.cancel();
+  }
+
+  /// Cancels a running summary that isn't about [threadKey] (another thread was opened).
+  void threadChanged(String? threadKey) {
+    final r = running;
+    if (r != null && r.kind == AiKind.summary && r.key != threadKey) cancel();
+  }
+
+  Future<String> _run(AiKind kind, String key, String accountId, String prompt) async {
+    if (running != null) throw AiUnavailable(tr('Another AI request is still running.'));
+    final helper = await helperFor(accountId);
+    final entry = AiLogEntry(kind: kind, helperId: helper.id, helperName: helper.name, accountId: accountId, prompt: prompt, local: helper.local);
+    log.insert(0, entry);
+    if (log.length > logMax) log.removeRange(logMax, log.length);
+    running = (kind: kind, key: key, helperName: helper.name);
+    lastError = '';
+    lastErrorFor = null;
+    notify();
+    try {
+      final answer = askOverride != null ? await askOverride!(helper.id, prompt) : await runner.run(helper.id, prompt);
+      entry
+        ..result = 'done'
+        ..answerBytes = utf8.encode(answer).length;
+      return answer;
+    } on AskError catch (e) {
+      entry.result = e.message == 'cancelled' ? 'cancelled' : 'failed';
+      if (e.message != 'cancelled') {
+        lastError = e.message;
+        lastErrorFor = (kind: kind, key: key);
+      }
+      rethrow;
+    } finally {
+      running = null;
+      _writeDebug(entry);
+      notify();
+    }
+  }
+
+  /// The messages of a thread as the AI sees them ([ids] oldest first; at most the newest 12).
+  Future<List<AiMessage>> threadMessages(String accountId, List<String> ids, OpenView open, {required String ownAddress}) async {
+    final take = ids.length > 12 ? ids.sublist(ids.length - 12) : ids;
+    final out = <AiMessage>[];
+    for (var i = 0; i < take.length; i++) {
+      final view = await open(accountId, take[i]);
+      final s = view['nativeSummary'] is Map ? Map<String, dynamic>.from(view['nativeSummary'] as Map) : const <String, dynamic>{};
+      final from = s['from'] is Map ? s['from'] as Map : const {};
+      final email = '${from['email'] ?? ''}';
+      final name = '${from['name'] ?? ''}';
+      out.add(AiMessage(
+        number: i + 1,
+        id: take[i],
+        from: name.isNotEmpty && name != email ? '$name <$email>' : email,
+        date: '${s['fullTime'] ?? ''}',
+        subject: '${s['subject'] ?? ''}',
+        text: cleanMessageText(view),
+        mine: ownAddress.isNotEmpty && email.toLowerCase() == ownAddress.toLowerCase(),
+      ));
+    }
+    return out;
+  }
+
+  /// S: the summary of a thread (cached per thread and latest message). Throws [AskError] or
+  /// [AiUnavailable].
+  Future<ThreadSummary> summarize({
+    required String accountId,
+    required String threadKey,
+    required List<String> ids,
+    required OpenView open,
+    required String ownAddress,
+    bool refresh = false,
+  }) async {
+    final cacheKey = '$threadKey|${ids.last}';
+    if (!refresh && _summaries.containsKey(cacheKey)) return _summaries[cacheKey]!;
+    await helperFor(accountId); // fail fast, before reading the thread
+    final messages = await threadMessages(accountId, ids, open, ownAddress: ownAddress);
+    final tag = frameTag();
+    final prompt = summaryPrompt(framedThread: frameMessages(messages, tag), tag: tag, userAddress: ownAddress, language: currentLanguage);
+    final answer = await _run(AiKind.summary, threadKey, accountId, prompt);
+    final parsed = parseSummary(answer, messages.length);
+    if (parsed == null) {
+      lastError = tr('The AI did not answer in the expected form. Try again.');
+      lastErrorFor = (kind: AiKind.summary, key: threadKey);
+      notify();
+      throw AskError(lastError);
+    }
+    _summaries[cacheKey] = parsed;
+    if (_summaries.length > 100) _summaries.remove(_summaries.keys.first);
+    return parsed;
+  }
+
+  /// A reply body from the user's intent (and the thread it answers). Throws.
+  Future<String> reply({
+    required String accountId,
+    required String draftKey,
+    required List<String> threadIds,
+    required OpenView open,
+    required String ownAddress,
+    required String userName,
+    required String intent,
+    required String currentDraft,
+    required TonePreset tone,
+  }) async {
+    await helperFor(accountId);
+    final messages = threadIds.isEmpty ? const <AiMessage>[] : await threadMessages(accountId, threadIds, open, ownAddress: ownAddress);
+    final tag = frameTag();
+    final hint = tone == TonePreset.mine ? toneHint(readTone(accountId), detectLanguage(messages.isEmpty ? currentDraft : messages.last.text)) : '';
+    final prompt = replyPrompt(
+      framedThread: messages.isEmpty ? '(no earlier mail)' : frameMessages(messages, tag),
+      tag: tag,
+      intent: maskSecrets(intent),
+      currentDraft: currentDraft,
+      tone: tone,
+      toneHint: hint,
+      userName: userName.isEmpty ? ownAddress : userName,
+      language: currentLanguage,
+    );
+    return cleanBody(await _run(AiKind.reply, draftKey, accountId, prompt));
+  }
+
+  /// The user's draft text rewritten by [command] or a free instruction. Throws.
+  Future<String> rewrite({
+    required String accountId,
+    required String draftKey,
+    required String draft,
+    RewriteCommand? command,
+    String freeText = '',
+    TonePreset tone = TonePreset.mine,
+    String translateTo = 'en',
+  }) async {
+    final hint = tone == TonePreset.mine ? toneHint(readTone(accountId), detectLanguage(draft)) : '';
+    final prompt = rewritePrompt(
+      draft: maskSecrets(draft),
+      command: command,
+      freeText: freeText,
+      tone: tone,
+      toneHint: hint,
+      language: currentLanguage,
+      translateTo: translateTo,
+    );
+    return cleanBody(await _run(AiKind.rewrite, draftKey, accountId, prompt));
+  }
+
+  // --- my tone ------------------------------------------------------------------------------
+
+  String _toneFile(String accountId) => p.join(stateDir, 'tone', '${base64Url.encode(utf8.encode(accountId)).replaceAll('=', '')}.json');
+
+  /// The account's learned tone, or null.
+  Map<String, dynamic>? readTone(String accountId) {
+    final text = readRegularNoFollow(_toneFile(accountId), maxBytes: 64 * 1024);
+    if (text.isEmpty) return null;
+    try {
+      final v = jsonDecode(text);
+      return v is Map<String, dynamic> ? v : null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  /// Learns the tone from [sentTexts] on this PC and keeps it (0600). No AI.
+  Map<String, dynamic> saveTone(String accountId, Iterable<String> sentTexts) {
+    final profile = {...learnTone(sentTexts), 'learned': DateTime.now().toUtc().toIso8601String()};
+    final file = _toneFile(accountId);
+    makePrivateFolder(p.dirname(file));
+    writePrivateFile(file, '${const JsonEncoder.withIndent('  ').convert(profile)}\n');
+    notify();
+    return profile;
+  }
+
+  void forgetTone(String accountId) {
+    final f = File(_toneFile(accountId));
+    if (f.existsSync()) f.deleteSync();
+    notify();
+  }
+
+  /// "Refine with AI": the reviewed [snippets] sent once; the answer's short style notes are
+  /// kept with the profile. Needs `mail.tone_samples`.
+  Future<String> refineTone(String accountId, List<String> snippets) async {
+    if (!rules.sends('mail.tone_samples')) {
+      throw AiUnavailable(tr('Sending tone samples is switched off in Maprisma Settings › AI.'), settings: true);
+    }
+    final tag = frameTag();
+    final framed = [for (final s in snippets) '<$tag>\n${s.replaceAll(tag, '[tag]')}\n</$tag>'].join('\n');
+    final prompt = '''
+These are short pieces of emails the user wrote themselves (names and numbers masked). ${untrustedNote(tag)}
+Describe the user's writing style in at most 5 short bullet points ("- ..."), in English: greeting habits, sign-off, sentence length, formality, typical phrases. No names, no quotes longer than 4 words, nothing else.
+
+$framed
+''';
+    final answer = cleanBody(await _run(AiKind.tone, 'tone:$accountId', accountId, prompt), maxChars: 800);
+    final profile = readTone(accountId) ?? {'version': 1, 'languages': {}};
+    profile['style_notes'] = answer;
+    final file = _toneFile(accountId);
+    makePrivateFolder(p.dirname(file));
+    writePrivateFile(file, '${const JsonEncoder.withIndent('  ').convert(profile)}\n');
+    notify();
+    return answer;
+  }
+
+  // --- the debug log ------------------------------------------------------------------------
+
+  String get debugLogFile => p.join(stateDir, 'ai-log.jsonl');
+
+  void _writeDebug(AiLogEntry entry) {
+    try {
+      if (!debugLog()) return;
+      makePrivateFolder(stateDir);
+      final cutoff = DateTime.now().toUtc().subtract(const Duration(hours: 24));
+      final kept = <String>[];
+      for (final line in readRegularNoFollow(debugLogFile, maxBytes: 4 * 1024 * 1024).split('\n')) {
+        if (line.trim().isEmpty) continue;
+        try {
+          final v = jsonDecode(line);
+          final t = v is Map ? DateTime.tryParse('${v['time']}') : null;
+          if (t != null && t.isAfter(cutoff)) kept.add(line);
+        } on FormatException {
+          continue;
+        }
+      }
+      kept.add(jsonEncode(entry.toJson()));
+      writePrivateFile(debugLogFile, '${kept.join('\n')}\n');
+    } on Object {
+      // a record only
+    }
+  }
+
+  /// Drops debug entries older than 24 hours (and the file when it is off).
+  void pruneDebugLog() {
+    try {
+      final f = File(debugLogFile);
+      if (!f.existsSync()) return;
+      if (!debugLog()) {
+        f.deleteSync();
+        return;
+      }
+      final cutoff = DateTime.now().toUtc().subtract(const Duration(hours: 24));
+      final kept = [
+        for (final line in readRegularNoFollow(debugLogFile, maxBytes: 4 * 1024 * 1024).split('\n'))
+          if (line.trim().isNotEmpty && (DateTime.tryParse('${(jsonDecode(line) as Map)['time']}')?.isAfter(cutoff) ?? false)) line,
+      ];
+      writePrivateFile(debugLogFile, kept.isEmpty ? '' : '${kept.join('\n')}\n');
+    } on Object {
+      // best effort
+    }
+  }
+}
+
+/// Replaces [path] with [text]: a new 0600 file in its private folder, then renamed over it.
+void writePrivateFile(String path, String text) {
+  final dir = p.dirname(path);
+  makePrivateFolder(dir);
+  final folder = PrivateFolder.open(dir);
+  final tmp = '.${p.basename(path)}.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp';
+  try {
+    folder.writeNew(tmp, utf8.encode(text));
+  } finally {
+    folder.close();
+  }
+  File(p.join(dir, tmp)).renameSync(path);
+}
