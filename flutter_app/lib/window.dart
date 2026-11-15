@@ -47,6 +47,10 @@ abstract final class AppWindow {
     }
   }
 
+  /// The accounts are loaded: the runner runs the second-start commands that waited (a
+  /// `--compose`, `--check` or `--toggle` while the window was starting).
+  static Future<void> ready() => _call('ready');
+
   /// Mail waits in the outbox: the close button hides instead of quitting.
   static Future<void> busy(bool value) => _call('busy', value);
 

@@ -1,5 +1,5 @@
-// Why a server refused a sign-in (the setup's "t-online.de answered: …"): the server's words
-// from a JSON-RPC error's data, cleaned (one line, bounded, no password, user name or address).
+// Why a server refused a sign-in (the setup's "t-online.de says: … (AUTHENTICATIONFAILED)"): only
+// an allowlisted IMAP response code from a JSON-RPC error's data; the server's prose never.
 import 'dart:async';
 import 'dart:convert';
 
@@ -16,55 +16,35 @@ AccountForm tOnline({String secret = 'hunter22x', String username = ''}) => Acco
     smtpHost: 'securesmtp.t-online.de');
 
 void main() {
-  group('serverReason', () {
-    const secrets = ['hunter22x', 'uwe.example@t-online.de', 'Uwe.Example@t-online.de'];
-    test('the IMAP tag and NO go; the rest stays', () {
-      expect(serverReason('A1 NO [AUTHENTICATIONFAILED] Authentication failed.', secrets: secrets), '[AUTHENTICATIONFAILED] Authentication failed.');
-      expect(serverReason('* BYE Too many login failures', secrets: secrets), 'Too many login failures');
-      expect(serverReason('No such user here', secrets: secrets), 'No such user here', reason: 'a sentence starting with "No" is kept');
+  group('serverResponseCode: only an allowlisted code, never the server\'s prose', () {
+    test('RFC 5530 codes, anywhere in the reply, upper case', () {
+      expect(serverResponseCode('A1 NO [AUTHENTICATIONFAILED] Authentication failed.'), 'AUTHENTICATIONFAILED');
+      expect(serverResponseCode('a1 no [unavailable] try later'), 'UNAVAILABLE');
+      expect(serverResponseCode('A1 NO [LIMIT 3] too many'), 'LIMIT');
+      for (final c in serverResponseCodes) {
+        expect(serverResponseCode('A1 NO [$c] x'), c);
+      }
+      expect(serverResponseCode({'serverText': 'NO [EXPIRED] password expired for uwe'}), 'EXPIRED');
     });
 
-    test('the password, the user name and the address never come back', () {
-      final r = serverReason('O1 NO LOGIN failed for UWE.EXAMPLE@T-ONLINE.DE (user uwe.example, password hunter22x) from 1.2.3.4', secrets: secrets);
-      expect(r.toLowerCase(), isNot(contains('uwe.example')));
-      expect(r, isNot(contains('hunter22x')));
-      expect(r, contains('LOGIN failed for ***'));
-      expect(r, contains('password ***'));
+    test('an unknown code or none: nothing', () {
+      expect(serverResponseCode('A1 NO [ALERT] Your password hunter22x is wrong'), '');
+      expect(serverResponseCode('A1 NO [hunter22x] bad'), '', reason: 'a "code" made of the password is not one of ours');
+      expect(serverResponseCode('A1 NO Login failed for uwe@t-online.de'), '');
+      expect(serverResponseCode(null), '');
+      expect(serverResponseCode(42), '');
+      expect(serverResponseCode({'other': '[AUTHENTICATIONFAILED]'}), '');
     });
 
-    test('any other address and long base64 runs go too (an echoed SASL string)', () {
-      final sasl = base64.encode(utf8.encode('\u0000someone\u0000hunter22x'));
-      final r = serverReason('NO bad credentials $sasl for other@example.org', secrets: const ['zzzzzzzz']);
-      expect(r, 'bad credentials *** for ***');
-    });
-
-    test('one line, bounded', () {
-      final r = serverReason('NO line one\r\nline\ttwo ${'word ' * 100}', secrets: secrets);
-      expect(r, startsWith('line one line two '));
-      expect(r.contains('\n'), isFalse);
-      expect(r.length, lessThanOrEqualTo(serverReasonLimit + 1));
-      expect(r, endsWith('…'));
-    });
-
-    test('nothing to show: no data, no words, or a password too short to find safely', () {
-      expect(serverReason(null), '');
-      expect(serverReason(42), '');
-      expect(serverReason('A1 NO', secrets: secrets), '');
-      expect(serverReason('NO  hunter22x', secrets: secrets), '', reason: 'only the redacted password was left');
-      expect(serverReason('NO Login failed', secrets: const ['abc']), '');
-    });
-
-    test('a map: its serverText (or response, detail, reason, text)', () {
-      expect(serverReason({'serverText': 'NO Login failed'}), 'Login failed');
-      expect(serverReason({'detail': 'Mailbox locked'}), 'Mailbox locked');
-      expect(serverReason({'other': 'x'}), '');
+    test('a known code after an unknown one is found', () {
+      expect(serverResponseCode('NO [ALERT] hello [CONTACTADMIN] call us'), 'CONTACTADMIN');
     });
   });
 
-  group('the setup shows the server\'s words', () {
-    test('a refused t-online password: auth_failed with the cleaned answer and the host', () async {
+  group('the setup gets the code and the host, nothing else of the reply', () {
+    test('a refused t-online password: auth_failed, AUTHENTICATIONFAILED, the host', () async {
       final fake = FakeMailBackend()
-        ..refusalData = 'A1 NO [AUTHENTICATIONFAILED] Login for uwe.example@t-online.de with password hunter22x refused (user Uwe.Example@t-online.de)';
+        ..refusalData = 'A1 NO [AUTHENTICATIONFAILED] Login for uwe.example@t-online.de with password aHVudGVyMjJ4 (hunter22x) refused';
       SetupProblem? problem;
       try {
         await AccountSetup(MailApi(fake)).add(tOnline());
@@ -73,30 +53,23 @@ void main() {
       }
       expect(problem!.code, 'auth_failed');
       expect(problem.server, 'secureimap.t-online.de');
-      expect(problem.detail, '[AUTHENTICATIONFAILED] Login for *** with password *** refused (user ***)');
-      expect(problem.detail.toLowerCase(), isNot(contains('uwe')));
+      expect(problem.responseCode, 'AUTHENTICATIONFAILED');
+      expect(problem.toString(), isNot(contains('hunter')));
       expect(fake.secrets, isEmpty);
     });
 
-    test('a separate user name is redacted too', () async {
-      final fake = FakeMailBackend()..refusalData = {'serverText': 'NO user mailuser42 unknown'};
-      await expectLater(
-          AccountSetup(MailApi(fake)).add(tOnline(username: 'mailuser42')),
-          throwsA(isA<SetupProblem>().having((p) => p.detail, 'detail', 'user *** unknown')));
-    });
-
-    test('omamail 0.11 sends no words: no detail, the host still known', () async {
+    test('omamail 0.11 sends no words: no code, the host still known', () async {
       final fake = FakeMailBackend();
       await expectLater(
           AccountSetup(MailApi(fake)).add(tOnline()),
-          throwsA(isA<SetupProblem>().having((p) => p.detail, 'detail', '').having((p) => p.server, 'server', 'secureimap.t-online.de')));
+          throwsA(isA<SetupProblem>().having((p) => p.responseCode, 'code', '').having((p) => p.server, 'server', 'secureimap.t-online.de')));
     });
 
     test('JMAP: the server is the session URL\'s host, else the address\'s domain', () async {
       final fake = FakeMailBackend()..refusalData = 'Unauthorized';
       final form = AccountForm(kind: AccountKind.jmap, email: 'robin@fastmail.com', secret: 'wrong-one', jmapServer: 'https://api.fastmail.com/jmap/session');
       await expectLater(AccountSetup(MailApi(fake)).add(form),
-          throwsA(isA<SetupProblem>().having((p) => p.server, 'server', 'api.fastmail.com').having((p) => p.detail, 'detail', 'Unauthorized')));
+          throwsA(isA<SetupProblem>().having((p) => p.server, 'server', 'api.fastmail.com').having((p) => p.responseCode, 'code', '')));
       final bare = AccountForm(kind: AccountKind.jmap, email: 'robin@fastmail.com', secret: 'wrong-one');
       await expectLater(AccountSetup(MailApi(fake)).add(bare), throwsA(isA<SetupProblem>().having((p) => p.server, 'server', 'fastmail.com')));
     });

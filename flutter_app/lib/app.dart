@@ -60,6 +60,9 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
   /// The start's words, kept until the mail has started (compose needs the accounts).
   List<String> _pendingWords = const [];
 
+  /// The runner was told the accounts are loaded (it then runs the commands that waited).
+  bool _toldReady = false;
+
   /// The bar icon's words go to the main window; before the mail has started they wait.
   void openWords(List<String> words) {
     final h = home.currentState;
@@ -99,7 +102,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
     _pendingWords = List.of(widget.words);
-    AppWindow.listen(onOpen: openWords, onCheck: () => unawaited(widget.services.mail.checkAccounts()), onCloseRequest: () async {
+    AppWindow.listen(onOpen: openWords, onCheck: () => openWords(const ['--check']), onCloseRequest: () async {
       // a resize right before closing is saved first (the process may end)
       await _windowSize.flush();
       final h = home.currentState;
@@ -151,6 +154,10 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     }
     // The bar icon: unread count and whether every account checks fine (written when it changed).
     if (mail.started) widget.barState?.write(unread: count, accounts: mail.accounts.length, accountsOk: mail.accountsOk);
+    if (mail.started && !_toldReady) {
+      _toldReady = true;
+      unawaited(AppWindow.ready());
+    }
     if (mail.started && _pendingWords.isNotEmpty) {
       final words = _pendingWords;
       _pendingWords = const [];

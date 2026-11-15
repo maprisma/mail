@@ -12,6 +12,15 @@ void main() {
   setUp(() => dir = Directory.systemTemp.createTempSync('mail-bar-state'));
   tearDown(() => dir.deleteSync(recursive: true));
 
+  test('the process start time: field 22 of /proc/<pid>/stat, counted after the name', () {
+    expect(parseStartTime('42 (a) b)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 123456 9'), 123456);
+    expect(parseStartTime('42 (x) S 1'), 0);
+    expect(parseStartTime('nonsense'), 0);
+    expect(processStartTime('/proc/self/stat'), greaterThan(0));
+    expect(processStartTime('${dir.path}/missing'), 0);
+    expect(BarStateFile(dir.path).processStart, processStartTime('/proc/self/stat'));
+  });
+
   test('only an absolute XDG_RUNTIME_DIR gives a file', () {
     expect(BarStateFile.fromEnvironment({'XDG_RUNTIME_DIR': '/run/user/1000'})!.path, '/run/user/1000/maprisma-mail/state.json');
     expect(BarStateFile.fromEnvironment({'XDG_RUNTIME_DIR': 'run'}), isNull);
@@ -19,9 +28,9 @@ void main() {
   });
 
   test('written when a value changes, in a private folder; cleared only when it is ours', () {
-    final f = BarStateFile('${dir.path}/maprisma-mail', processId: 4242);
+    final f = BarStateFile('${dir.path}/maprisma-mail', processId: 4242, processStart: 777);
     expect(f.write(unread: 3, accounts: 2, accountsOk: true), isTrue);
-    expect(jsonDecode(File(f.path).readAsStringSync()), {'version': 1, 'pid': 4242, 'unread': 3, 'accounts': 2, 'accounts_ok': true});
+    expect(jsonDecode(File(f.path).readAsStringSync()), {'version': 1, 'pid': 4242, 'start': 777, 'unread': 3, 'accounts': 2, 'accounts_ok': true});
     expect(File(f.path).statSync().mode & 0x1ff, 0x180, reason: '0600');
     expect(Directory(f.folder).statSync().mode & 0x1ff, 0x1c0, reason: '0700');
     expect(f.write(unread: 3, accounts: 2, accountsOk: true), isFalse, reason: 'unchanged: not written again');

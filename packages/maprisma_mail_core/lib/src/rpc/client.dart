@@ -16,7 +16,8 @@ final class RpcError implements Exception {
   final String? method;
 
   /// JSON-RPC's optional `data` of the error (omamail 0.11 sends none; a server's own words,
-  /// e.g. an IMAP NO line, would come here). Untrusted: shown only through [serverReason].
+  /// e.g. an IMAP NO line, would come here). Untrusted: only an allowlisted response code is
+  /// taken from it ([serverResponseCode]).
   final Object? data;
 
   /// The backend went away (or never answered in time) before replying.

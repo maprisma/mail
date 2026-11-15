@@ -49,10 +49,14 @@ The steps of [proposal.md](proposal.md) (decisions of 2026-11-13 at its top).
 
 - Uwe: "why the server refused. you should find the right server by email address automatically,
   and add a bar icon to toggle Mail".
-- Setup: a refused password shows "<host> answered: “…”" (the server's words, cleaned: no
-  password, user name or address) or "<host> gave no reason." plus the provider's hint (t-online:
-  the separate e-mail password of the Telekom e-mail center). omamail 0.11.0 drops the server's
-  NO line, so the words need an upstream change; until then the second form shows.
+- Setup: a refused password shows "<host> says: the sign-in failed (AUTHENTICATIONFAILED)" (only an
+  allowlisted IMAP response code, in our words; never the server's prose) or "<host> gave no
+  reason." plus the provider's hint (t-online: the separate e-mail password of the Telekom e-mail
+  center). omamail 0.11.0 drops the server's NO line, so the code needs an upstream change; until
+  then the second form shows.
+- Codex review (5 findings, all fixed): server prose not shown at all (redaction can't be
+  trusted), preset servers applied only on a provider change, second-start commands queued in the
+  runner until Dart's `ready`, the state file carries the process start time.
 - Setup: a known provider's address says "t-online.de: servers found in Maprisma Mail's list."
   (Google/Microsoft: "…found in Maprisma Mail's list: sign in in your browser.").
 - Bar icon: `bar/` crate (tray + applet), state file, `--compose`, `--check`, `--page settings`;

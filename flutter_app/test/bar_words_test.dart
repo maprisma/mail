@@ -22,6 +22,37 @@ Future<void> fromRunner(WidgetTester tester, String method, [Object? args]) asyn
 }
 
 void main() {
+  testWidgets('Codex review: the runner hears "ready" once, only after the accounts are loaded', (tester) async {
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('maprisma-mail/window'), (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('maprisma-mail/window'), null));
+    final w = await openWindow(tester, start: false);
+    await tester.pump();
+    expect(calls, isNot(contains('ready')), reason: 'not before the mail has started');
+    // a --check before then waits too (the window shows a spinner meanwhile: no settling)
+    const codec = StandardMethodCodec();
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage('maprisma-mail/window', codec.encodeMethodCall(const MethodCall('check')), (_) {});
+    await tester.pump();
+    expect(w.fake.calls, isNot(contains('mail.check')));
+    w.fake.calls.clear();
+    await tester.runAsync(() => w.mail.start());
+    await settle(tester);
+    expect(calls.where((c) => c == 'ready'), hasLength(1));
+    expect(w.mail.accounts, isNotEmpty);
+    // the start's own watch checks each account once; the waiting --check then checks both again,
+    // after the accounts list was read
+    expect(w.fake.calls.where((c) => c == 'mail.check'), hasLength(4), reason: 'the waiting --check ran for both accounts');
+    expect(w.fake.calls.lastIndexOf('mail.check'), greaterThan(w.fake.calls.indexOf('accounts.list')));
+    w.fake.notify('mail.updated', {'accountId': 'imap:me@example.org', 'estimate': 1, 'checkedAt': 7, 'error': ''});
+    await settle(tester);
+    expect(calls.where((c) => c == 'ready'), hasLength(1), reason: 'said once');
+    await tester.pump(const Duration(seconds: 1)); // the quiet reload's timer
+    await settle(tester);
+  });
+
   testWidgets('a first start with --compose opens a new message once the accounts are there', (tester) async {
     await openWindow(tester, words: const ['--compose']);
     await settle(tester);
@@ -55,10 +86,10 @@ void main() {
   testWidgets('the bar state: written with the unread count and the accounts\' state, gone with the window', (tester) async {
     final dir = Directory.systemTemp.createTempSync('mail-bar-');
     addTearDown(() => dir.deleteSync(recursive: true));
-    final bar = BarStateFile('${dir.path}/maprisma-mail', processId: 4242);
+    final bar = BarStateFile('${dir.path}/maprisma-mail', processId: 4242, processStart: 777);
     final w = await openWindow(tester, barState: bar);
     Map<String, dynamic> read() => jsonDecode(File(bar.path).readAsStringSync()) as Map<String, dynamic>;
-    expect(read(), {'version': 1, 'pid': 4242, 'unread': 3, 'accounts': 2, 'accounts_ok': true});
+    expect(read(), {'version': 1, 'pid': 4242, 'start': 777, 'unread': 3, 'accounts': 2, 'accounts_ok': true});
     w.fake.notify('mail.updated', {'accountId': 'jmap:robin@fastmail.example', 'estimate': 0, 'checkedAt': 9, 'error': 'jmap_unauthorized'});
     await settle(tester);
     expect(read()['accounts_ok'], isFalse);

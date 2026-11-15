@@ -175,7 +175,9 @@ class SetupPageState extends State<SetupPage> {
       final line = presetFoundText(p, domainOf(email.text));
       if (p.id != preset.id || !_foundPreset || found != line || looking) {
         setState(() {
-          if (p.id != preset.id || !_foundPreset) _apply(p);
+          // The line is only what is shown; the preset's servers go in only when the provider
+          // really changes, so servers changed by hand stay (Codex review).
+          if (p.id != preset.id) _apply(p);
           found = line;
           _foundPreset = true;
           looking = false;
@@ -689,14 +691,15 @@ class SetupPageState extends State<SetupPage> {
     ];
   }
 
-  /// Why the server said no, under the password: our message, the server's own words when it
-  /// gave any ("secureimap.t-online.de answered: …", cleaned in the core) and, for a refused
+  /// Why the server said no, under the password: our message, the server's response code when
+  /// it named an allowlisted one, in our words ("secureimap.t-online.de says: the sign-in failed
+  /// (AUTHENTICATIONFAILED)"; never the server's own prose), and, for a refused
   /// password, the provider's hint again (t-online: the separate e-mail password).
   Widget? _refusalNote(BuildContext context, _Note note) {
     final r = refusal;
     if (r == null || problem != setupProblemText(r.code)) return null;
     final refused = r.code == 'auth_failed';
-    if (!refused && r.detail.isEmpty) return null;
+    if (!refused && r.responseCode.isEmpty) return null;
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
     final server = r.server.isEmpty ? tr('The server') : r.server;
@@ -706,8 +709,8 @@ class SetupPageState extends State<SetupPage> {
       child: note(const ValueKey('setup-refused'), [
         Text(problem, style: text.bodySmall?.copyWith(color: scheme.error, fontWeight: FontWeight.w600)),
         const SizedBox(height: AppSpace.xs),
-        if (r.detail.isNotEmpty)
-          SelectableText(trf('{0} answered: “{1}”', [server, r.detail]), key: const ValueKey('setup-server-answer'), style: text.bodySmall)
+        if (r.responseCode.isNotEmpty)
+          Text(trf('{0} says: {1} ({2})', [server, responseCodeText(r.responseCode), r.responseCode]), key: const ValueKey('setup-server-answer'), style: text.bodySmall)
         else
           Text(trf('{0} gave no reason.', [server]), key: const ValueKey('setup-server-answer'), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
         if (hint.isNotEmpty) ...[

@@ -92,6 +92,19 @@ String presetFoundText(AccountPreset p, String domain) => switch (p.kind) {
 /// says which password it wants (t-online: the separate e-mail password, not the login one).
 String refusalHint(AccountPreset p) => p.helpText.isEmpty ? tr('Check the user name and the password. Many providers want a separate app password for mail apps.') : tr(p.helpText);
 
+/// An allowlisted IMAP response code of a refused sign-in (serverResponseCodes), in our words.
+String responseCodeText(String code) => switch (code) {
+      'AUTHENTICATIONFAILED' => tr('the sign-in failed'),
+      'AUTHORIZATIONFAILED' => tr('this user may not use this mailbox'),
+      'UNAVAILABLE' => tr('the sign-in service is unavailable right now'),
+      'EXPIRED' => tr('the password has expired'),
+      'PRIVACYREQUIRED' => tr('it wants a more secure connection'),
+      'CONTACTADMIN' => tr('ask the provider\'s support'),
+      'LIMIT' => tr('too many sign-ins or connections'),
+      'INUSE' => tr('the mailbox is in use elsewhere'),
+      _ => tr('the sign-in failed'),
+    };
+
 String setupProblemText(String code) => switch (code) {
       'email_invalid' => tr('Enter the e-mail address.'),
       'secret_missing' => tr('Enter the password.'),

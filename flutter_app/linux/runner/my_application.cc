@@ -18,6 +18,9 @@
 // of quitting (rule 6: closing never drops a send), so the backend can deliver it. "guard"
 // (a message is being written): the close button only sends "close-request" to Dart, which
 // asks before discarding an edited draft and then calls "close" (hide while busy, else quit).
+// A second start's command (--toggle, words, --check) that comes before Dart says "ready" (its
+// accounts are loaded) waits in a queue and runs then, so none is lost or runs too early; 20 s
+// after the first frame the queue runs anyway (a Dart that never says it).
 
 struct _MyApplication {
   GtkApplication parent_instance;
@@ -25,6 +28,10 @@ struct _MyApplication {
   FlMethodChannel* window_channel;
   gboolean busy;
   gboolean guard;
+  // Dart said "ready"; until then second-start commands wait in `pending` ((s@as): the action
+  // and its words).
+  gboolean ready;
+  GPtrArray* pending;
 };
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
@@ -90,12 +97,18 @@ static FlValue* window_geometry(GtkWindow* window) {
   return map;
 }
 
+static void run_pending(MyApplication* self);
+
 static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
                            gpointer user_data) {
   g_autoptr(FlMethodResponse) response = nullptr;
   const gchar* name = fl_method_call_get_name(call);
   FlValue* args = fl_method_call_get_args(call);
-  if (g_strcmp0(name, "titlebar") == 0) {
+  if (g_strcmp0(name, "ready") == 0) {
+    // Dart has its accounts: the commands that waited run now.
+    run_pending(MY_APPLICATION(user_data));
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (g_strcmp0(name, "titlebar") == 0) {
     if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) {
       g_object_set(gtk_settings_get_default(), "gtk-application-prefer-dark-theme",
                    fl_value_get_bool(args), nullptr);
@@ -168,9 +181,15 @@ static gboolean delete_event_cb(GtkWidget* widget, GdkEvent* event, gpointer use
   return FALSE;
 }
 
+static gboolean ready_fallback_cb(gpointer user_data) {
+  run_pending(MY_APPLICATION(user_data));
+  return G_SOURCE_REMOVE;
+}
+
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
+  if (!self->ready) g_timeout_add_seconds(20, ready_fallback_cb, self);
 }
 
 // Implements GApplication::activate.
@@ -277,10 +296,20 @@ static gboolean my_application_local_command_line(GApplication* application,
   return TRUE;
 }
 
+// Before "ready": the command waits (true); after it: false, run it now.
+static gboolean wait_until_ready(MyApplication* self, const gchar* action, GVariant* words) {
+  if (self->ready) return FALSE;
+  g_autoptr(GVariant) none = g_variant_ref_sink(g_variant_new_strv(nullptr, 0));
+  g_ptr_array_add(self->pending, g_variant_ref_sink(g_variant_new("(s@as)", action, words != nullptr ? words : none)));
+  return TRUE;
+}
+
 // --toggle (the bar icon, the applet, Maprisma Shell): a shown window hides, in front or not (a
 // click on the bar may take the focus first); a hidden or closed one is shown and brought up.
+// One that comes while the window starts runs once Dart is ready (it closes the new window).
 static void toggle_activated(GSimpleAction* action, GVariant* parameter, gpointer user_data) {
   GApplication* application = G_APPLICATION(user_data);
+  if (wait_until_ready(MY_APPLICATION(user_data), "toggle", nullptr)) return;
   GtkWindow* window = main_window(application);
   if (window != nullptr && gtk_widget_get_visible(GTK_WIDGET(window))) {
     gtk_widget_hide(GTK_WIDGET(window));
@@ -292,6 +321,7 @@ static void toggle_activated(GSimpleAction* action, GVariant* parameter, gpointe
 // A second start's words go to Dart; the window comes up.
 static void open_activated(GSimpleAction* action, GVariant* parameter, gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
+  if (wait_until_ready(self, "open", parameter)) return;
   g_application_activate(G_APPLICATION(self));
   if (self->window_channel == nullptr || parameter == nullptr) return;
   g_autoptr(FlValue) list = fl_value_new_list();
@@ -304,8 +334,25 @@ static void open_activated(GSimpleAction* action, GVariant* parameter, gpointer 
 // A second start's --check: Dart checks every account; the window is not shown or raised.
 static void check_activated(GSimpleAction* action, GVariant* parameter, gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
+  if (wait_until_ready(self, "check", nullptr)) return;
   if (self->window_channel == nullptr) return;
   fl_method_channel_invoke_method(self->window_channel, "check", nullptr, nullptr, nullptr, nullptr);
+}
+
+// "ready" (or the fallback): the waiting commands run in the order they came.
+static void run_pending(MyApplication* self) {
+  if (self->ready) return;
+  self->ready = TRUE;
+  g_autoptr(GPtrArray) pending = self->pending;
+  self->pending = g_ptr_array_new_with_free_func((GDestroyNotify)g_variant_unref);
+  for (guint i = 0; i < pending->len; i++) {
+    GVariant* item = (GVariant*)g_ptr_array_index(pending, i);
+    const gchar* action = nullptr;
+    g_autoptr(GVariant) words = nullptr;
+    g_variant_get(item, "(&s@as)", &action, &words);
+    g_action_group_activate_action(G_ACTION_GROUP(self), action,
+                                   g_strcmp0(action, "open") == 0 ? words : nullptr);
+  }
 }
 
 // Implements GApplication::startup.
@@ -336,6 +383,7 @@ static void my_application_dispose(GObject* object) {
   MyApplication* self = MY_APPLICATION(object);
   g_clear_pointer(&self->dart_entrypoint_arguments, g_strfreev);
   g_clear_object(&self->window_channel);
+  g_clear_pointer(&self->pending, g_ptr_array_unref);
   G_OBJECT_CLASS(my_application_parent_class)->dispose(object);
 }
 
@@ -348,7 +396,9 @@ static void my_application_class_init(MyApplicationClass* klass) {
   G_OBJECT_CLASS(klass)->dispose = my_application_dispose;
 }
 
-static void my_application_init(MyApplication* self) {}
+static void my_application_init(MyApplication* self) {
+  self->pending = g_ptr_array_new_with_free_func((GDestroyNotify)g_variant_unref);
+}
 
 MyApplication* my_application_new() {
   // Set the program name to the application ID, which helps various systems

@@ -2,10 +2,12 @@
 //! accounts' state changes (packages/maprisma_mail_core/lib/src/bar_state.dart):
 //!
 //! ```text
-//! {"version": 1, "pid": 4242, "unread": 3, "accounts": 2, "accounts_ok": true}
+//! {"version": 1, "pid": 4242, "start": 123456, "unread": 3, "accounts": 2, "accounts_ok": true}
 //! ```
 //!
 //! The file is small and in memory (XDG_RUNTIME_DIR), so it is simply read every few seconds.
+//! The file is trusted only while the process it names runs: the same pid, the same start time
+//! (field 22 of /proc/<pid>/stat, so a reused pid does not count) and the name maprisma-mail.
 //! A missing or broken file, or one whose window process is gone (a crash leaves the file), means
 //! the window is closed: the plain icon.
 use crate::i18n::{tr, trf};
@@ -23,21 +25,40 @@ pub struct Status {
     pub accounts_ok: bool,
 }
 
-/// The file's values and the window's pid, or None when it isn't a state file of version 1.
-pub fn parse_state(text: &str) -> Option<(u32, Status)> {
+/// The window's process as the file names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Process {
+    pub pid: u32,
+    /// Start time in clock ticks since boot (field 22 of /proc/<pid>/stat).
+    pub start: u64,
+}
+
+/// The file's values and the window's process, or None when it isn't a state file of version 1
+/// with a pid and a start time.
+pub fn parse_state(text: &str) -> Option<(Process, Status)> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
     if v.get("version")?.as_u64()? != 1 {
         return None;
     }
     let pid = u32::try_from(v.get("pid")?.as_u64()?).ok().filter(|p| *p > 0)?;
+    let start = v.get("start")?.as_u64().filter(|s| *s > 0)?;
     let count = |k: &str| v.get(k).and_then(|x| x.as_u64()).unwrap_or(0);
-    Some((pid, Status { running: true, unread: count("unread"), accounts: count("accounts"), accounts_ok: v.get("accounts_ok").and_then(|x| x.as_bool()).unwrap_or(true) }))
+    Some((Process { pid, start }, Status { running: true, unread: count("unread"), accounts: count("accounts"), accounts_ok: v.get("accounts_ok").and_then(|x| x.as_bool()).unwrap_or(true) }))
 }
 
-/// The process [pid] is a Maprisma Mail window (its `comm` under [proc], normally /proc). A pid
-/// taken over by another program after a crash does not count.
-pub fn window_alive(proc: &Path, pid: u32) -> bool {
-    std::fs::read_to_string(proc.join(pid.to_string()).join("comm")).map(|c| c.trim_end() == crate::programs::WINDOW).unwrap_or(false)
+/// Field 22 (`starttime`) of a stat line; the name in field 2 may hold spaces or ')', so the
+/// fields are counted after the last ')'.
+pub fn start_time(stat: &str) -> Option<u64> {
+    let rest = &stat[stat.rfind(')')? + 1..];
+    rest.split_whitespace().nth(19)?.parse().ok()
+}
+
+/// The process is the Maprisma Mail window the file names (under [proc], normally /proc): same
+/// start time and name. A pid reused after a crash, by Mail or another program, does not count.
+pub fn window_alive(proc: &Path, p: Process) -> bool {
+    let dir = proc.join(p.pid.to_string());
+    let named = std::fs::read_to_string(dir.join("comm")).map(|c| c.trim_end() == crate::programs::WINDOW).unwrap_or(false);
+    named && std::fs::read_to_string(dir.join("stat")).ok().as_deref().and_then(start_time) == Some(p.start)
 }
 
 /// The state now: from the file when its window runs, else closed.
@@ -49,7 +70,7 @@ pub fn read(paths: &Paths, proc: &Path) -> Status {
         return Status::default();
     }
     match std::fs::read_to_string(&file).ok().as_deref().and_then(parse_state) {
-        Some((pid, status)) if window_alive(proc, pid) => status,
+        Some((process, status)) if window_alive(proc, process) => status,
         _ => Status::default(),
     }
 }
@@ -151,14 +172,16 @@ mod tests {
 
     #[test]
     fn parsing() {
-        let (pid, s) = parse_state(r#"{"version":1,"pid":42,"unread":3,"accounts":2,"accounts_ok":false}"#).unwrap();
-        assert_eq!(pid, 42);
+        let (process, s) = parse_state(r#"{"version":1,"pid":42,"start":777,"unread":3,"accounts":2,"accounts_ok":false}"#).unwrap();
+        assert_eq!(process, Process { pid: 42, start: 777 });
+        assert!(parse_state(r#"{"version":1,"pid":42,"unread":3}"#).is_none(), "no start time: not trusted");
+        assert!(parse_state(r#"{"version":1,"pid":42,"start":0}"#).is_none());
         assert_eq!(s, Status { running: true, unread: 3, accounts: 2, accounts_ok: false });
         assert!(parse_state(r#"{"version":2,"pid":42}"#).is_none(), "another version");
         assert!(parse_state(r#"{"version":1,"pid":0}"#).is_none());
         assert!(parse_state(r#"{"version":1}"#).is_none());
         assert!(parse_state("{broken").is_none());
-        let (_, minimal) = parse_state(r#"{"version":1,"pid":7}"#).unwrap();
+        let (_, minimal) = parse_state(r#"{"version":1,"pid":7,"start":1}"#).unwrap();
         assert!(minimal.accounts_ok && minimal.unread == 0);
     }
 
@@ -192,26 +215,42 @@ mod tests {
     }
 
     #[test]
+    fn start_times() {
+        assert_eq!(start_time("42 (a) b)) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 123456 9"), Some(123456), "a name with ') ' in it");
+        assert_eq!(start_time("42 (maprisma-mail) S 1"), None);
+        assert_eq!(start_time("garbage"), None);
+        let own = std::fs::read_to_string("/proc/self/stat").unwrap();
+        assert!(start_time(&own).unwrap() > 0);
+    }
+
+    #[test]
     fn reading_the_file() {
         let root = temp("read");
         let proc = root.join("proc");
         let paths = Paths { home: root.clone(), config: root.join("config"), runtime: Some(root.join("run")) };
         assert_eq!(read(&paths, &proc), Status::default(), "no file: closed");
         std::fs::create_dir_all(root.join("run")).unwrap();
-        std::fs::write(paths.state().unwrap(), r#"{"version":1,"pid":4242,"unread":3,"accounts":1,"accounts_ok":true}"#).unwrap();
+        std::fs::write(paths.state().unwrap(), r#"{"version":1,"pid":4242,"start":5000,"unread":3,"accounts":1,"accounts_ok":true}"#).unwrap();
+        let stat = |start: u64| format!("4242 (maprisma-mail) S 1 4242 4242 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 30 0 {start} 1000 50");
         assert_eq!(read(&paths, &proc), Status::default(), "its window is gone (a crash left the file)");
         std::fs::create_dir_all(proc.join("4242")).unwrap();
+        std::fs::write(proc.join("4242/stat"), stat(5000)).unwrap();
         std::fs::write(proc.join("4242/comm"), "bash\n").unwrap();
         assert_eq!(read(&paths, &proc), Status::default(), "the pid belongs to another program now");
         std::fs::write(proc.join("4242/comm"), "maprisma-mail\n").unwrap();
         assert_eq!(read(&paths, &proc), Status { running: true, unread: 3, accounts: 1, accounts_ok: true });
+        std::fs::write(proc.join("4242/stat"), stat(9999)).unwrap();
+        assert_eq!(read(&paths, &proc), Status::default(), "the pid was reused by a later maprisma-mail (or a program naming itself so)");
+        std::fs::remove_file(proc.join("4242/stat")).unwrap();
+        assert_eq!(read(&paths, &proc), Status::default(), "no stat: not trusted");
+        std::fs::write(proc.join("4242/stat"), stat(5000)).unwrap();
         std::fs::write(paths.state().unwrap(), "x".repeat(5000)).unwrap();
         assert_eq!(read(&paths, &proc), Status::default(), "too large");
         std::fs::remove_file(paths.state().unwrap()).unwrap();
         #[cfg(unix)]
         {
             let other = root.join("other.json");
-            std::fs::write(&other, r#"{"version":1,"pid":4242,"unread":9}"#).unwrap();
+            std::fs::write(&other, r#"{"version":1,"pid":4242,"start":5000,"unread":9}"#).unwrap();
             std::os::unix::fs::symlink(&other, paths.state().unwrap()).unwrap();
             assert_eq!(read(&paths, &proc), Status::default(), "a link is not followed");
         }

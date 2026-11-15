@@ -1,4 +1,5 @@
-// Why the server refused (the server's own words, cleaned, and the provider's hint) and the
+// Why the server refused (an allowlisted response code in our words, never the server's prose,
+// and the provider's hint) and the
 // "found" line for a provider of the built-in list (t-online.de: servers found in Maprisma
 // Mail's list).
 import 'package:flutter/material.dart';
@@ -59,17 +60,20 @@ void main() {
     expect(find.textContaining("Maprisma Mail's list"), findsNothing);
   });
 
-  testWidgets('a refused t-online password: the server\'s words (no user name or password) and the e-mail password hint', (tester) async {
-    final fake = empty()..refusalData = 'A1 NO [AUTHENTICATIONFAILED] Login failed for uwe@t-online.de (secret wrong-pass-1)';
+  testWidgets('a refused t-online password: the response code in our words, none of the server\'s prose, and the e-mail password hint', (tester) async {
+    // (the address and the password are in the form's own fields, so the prose's other words are checked)
+    const prose = 'Zugang verweigert für uwe@t-online.de, Kennung d3JvbmctcGFzcy0x (wrong-pass-1) quirkyword';
+    final fake = empty()..refusalData = 'A1 NO [AUTHENTICATIONFAILED] $prose';
     await openWindow(tester, backend: fake);
     await typeAddress(tester, 'uwe@t-online.de');
     await addWith(tester, 'wrong-pass-1');
     expect(find.byKey(const ValueKey('setup-problem')), findsOneWidget);
     expect(find.byKey(const ValueKey('setup-refused')), findsOneWidget);
-    final answer = tester.widget<SelectableText>(find.byKey(const ValueKey('setup-server-answer'))).data!;
-    expect(answer, 'secureimap.t-online.de answered: “[AUTHENTICATIONFAILED] Login failed for *** (secret ***)”');
-    expect(answer, isNot(contains('uwe@')));
-    expect(answer, isNot(contains('wrong-pass-1')));
+    final answer = tester.widget<Text>(find.byKey(const ValueKey('setup-server-answer'))).data!;
+    expect(answer, 'secureimap.t-online.de says: the sign-in failed (AUTHENTICATIONFAILED)');
+    for (final word in const ['Zugang', 'verweigert', 'Kennung', 'd3JvbmctcGFzcy0x', 'quirkyword']) {
+      expect(find.textContaining(word, findRichText: true), findsNothing, reason: 'no part of the server\'s prose reaches the window: $word');
+    }
     expect(tester.widget<Text>(find.byKey(const ValueKey('setup-refused-hint'))).data, tOnlineHint);
     expect(find.text(tOnlineHint), findsNWidgets(2), reason: 'the help under the field and again next to the error');
   });
@@ -86,6 +90,31 @@ void main() {
     await tester.pump();
     expect(find.byKey(const ValueKey('setup-refused')), findsNothing);
     await settle(tester);
+  });
+
+  testWidgets('an unknown code ([ALERT] with prose) counts as no reason', (tester) async {
+    final fake = empty()..refusalData = 'A1 NO [ALERT] Your password wrong-pass-1 is wrong';
+    await openWindow(tester, backend: fake);
+    await typeAddress(tester, 'uwe@t-online.de');
+    await addWith(tester, 'wrong-pass-1');
+    expect(find.text('secureimap.t-online.de gave no reason.'), findsOneWidget);
+    expect(find.textContaining('Your password', findRichText: true), findsNothing);
+  });
+
+  testWidgets('Codex review: servers changed by hand stay when the address goes away from the provider and back', (tester) async {
+    await openWindow(tester, backend: empty());
+    await typeAddress(tester, 'uwe@t-online.de');
+    page(tester).imapHost.text = 'imap.mine.example';
+    page(tester).imapPort.text = '143';
+    await typeAddress(tester, 'uwe@t-online.d');
+    await typeAddress(tester, 'uwe@t-online.de');
+    expect(page(tester).preset.id, 't-online');
+    expect(find.text("t-online.de: servers found in Maprisma Mail's list."), findsOneWidget);
+    expect(page(tester).imapHost.text, 'imap.mine.example');
+    expect(page(tester).imapPort.text, '143');
+    // a real provider change still applies that provider's servers
+    await typeAddress(tester, 'uwe@icloud.com');
+    expect(page(tester).imapHost.text, 'imap.mail.me.com');
   });
 
   testWidgets('a server without a preset: the general hint', (tester) async {
