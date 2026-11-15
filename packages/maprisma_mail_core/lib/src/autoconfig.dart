@@ -117,7 +117,8 @@ FoundServers? parseAutoconfig(String xml, String address, FoundBy by) {
   if (!xml.contains('clientConfig')) return null;
   final provider = RegExp(r'<emailProvider[\s\S]*?</emailProvider>', caseSensitive: false).firstMatch(xml)?[0] ?? xml;
   final name = _tag(provider, 'displayName') ?? '';
-  ({String host, int port, bool startTls, String user})? pick(String type, String element) {
+  List<({String host, int port, bool startTls, String user})> all(String type, String element) {
+    final out = <({String host, int port, bool startTls, String user})>[];
     for (final m in RegExp('<$element\\s+type="$type"[^>]*>([\\s\\S]*?)</$element>', caseSensitive: false).allMatches(provider)) {
       final b = m[1]!;
       final host = (_tag(b, 'hostname') ?? '').toLowerCase();
@@ -129,21 +130,30 @@ FoundServers? parseAutoconfig(String xml, String address, FoundBy by) {
       if (socket != 'SSL' && socket != 'STARTTLS') continue;
       if (!passwordOk) continue;
       if (!omamailTransportFits(smtp: type == 'smtp', port: port, startTls: socket == 'STARTTLS')) continue;
-      return (
+      out.add((
         host: host.replaceAll('%emaildomain%', domainOf(address)),
         port: port,
         startTls: socket == 'STARTTLS',
         user: expandUsername(_tag(b, 'username') ?? '%EMAILADDRESS%', address),
-      );
+      ));
     }
-    return null;
+    return out;
   }
 
-  final imap = pick('imap', 'incomingServer');
-  final smtp = pick('smtp', 'outgoingServer');
+  // The first IMAP server and the first SMTP server with the same user name (exactly: omamail
+  // uses one user name for both, and some servers tell case apart).
+  ({String host, int port, bool startTls, String user})? imap, smtp;
+  outer:
+  for (final i in all('imap', 'incomingServer')) {
+    for (final o in all('smtp', 'outgoingServer')) {
+      if (i.user == o.user) {
+        imap = i;
+        smtp = o;
+        break outer;
+      }
+    }
+  }
   if (imap == null || smtp == null) return null;
-  // omamail has one user name for both: a config with two different ones can't send.
-  if (imap.user.toLowerCase() != smtp.user.toLowerCase()) return null;
   return FoundServers(
     by: by,
     imapHost: imap.host,

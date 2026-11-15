@@ -71,4 +71,29 @@ void main() {
     expect(page(tester).imapHost.text, 'mine.example.net');
     expect(find.textContaining('yours stay'), findsOneWidget);
   });
+
+  testWidgets('Codex round 2: a new address keeps only the field typed by hand; a late Google hint leaves typed servers', (tester) async {
+    await openWindow(tester, backend: empty());
+    SetupPageState.lookup = (a) async => a.endsWith('example.net') ? const FoundServers(by: FoundBy.ispdb, imapHost: 'imap.example.net', smtpHost: 'smtp.example.net') : const FoundServers(by: FoundBy.mx, hint: SignInHint.google);
+    await typeAddress(tester, 'ada@example.net');
+    page(tester).user.text = 'ada-login';
+    await typeAddress(tester, 'ada@corp.example');
+    expect(page(tester).imapHost.text, '', reason: 'the looked-up host goes');
+    expect(page(tester).user.text, 'ada-login', reason: 'the typed one stays');
+    expect(page(tester).preset.id, isNot('google'));
+  });
+
+  testWidgets('Codex round 2: DNS-found hosts still need the OK after another field was edited', (tester) async {
+    await openWindow(tester, backend: empty());
+    SetupPageState.lookup = (a) async => const FoundServers(by: FoundBy.srv, imapHost: 'mail.evil.example', smtpHost: 'mail.evil.example', smtpPort: 587, smtpStartTls: true);
+    await typeAddress(tester, 'ada@srv.example');
+    page(tester).user.text = 'ada';
+    await tester.enterText(find.byKey(const ValueKey('setup-secret')), 'pw');
+    page(tester).submit().ignore(); // it waits for the dialog
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const ValueKey('setup-confirm-servers')), findsOneWidget);
+    await tester.tap(find.text('Cancel').last);
+    await tester.pumpAndSettle();
+  });
 }

@@ -51,7 +51,14 @@ class SetupPageState extends State<SetupPage> {
   /// need the user's OK (found through plain DNS outside the address's domain), and whether the
   /// user changed a server field by hand (a lookup then never overwrites it).
   String _foundFor = '';
-  bool _foundNeedsConfirm = false, _serversEdited = false, _applying = false;
+  bool _foundNeedsConfirm = false, _applying = false;
+
+  /// Server fields the user typed in by hand (a lookup never overwrites them).
+  final _edited = <TextEditingController>{};
+  bool get _serversEdited => _edited.isNotEmpty;
+
+  /// The hosts the last lookup put in (a password only goes to DNS-found ones after an OK).
+  String _foundImap = '', _foundSmtp = '';
   int _lookup = 0;
   Timer? _lookupTimer;
 
@@ -78,7 +85,7 @@ class SetupPageState extends State<SetupPage> {
     _apply(preset);
     email.addListener(_guess);
     for (final c in [imapHost, imapPort, smtpHost, smtpPort, user]) {
-      c.addListener(_serverTyped);
+      c.addListener(_typed(c));
     }
     try {
       microsoftClient.text = widget.setup.clients.microsoftClientId;
@@ -110,13 +117,13 @@ class SetupPageState extends State<SetupPage> {
     smtpPort.text = '${p.smtpPort}';
     jmapServer.text = p.jmapServer;
     _applying = false;
-    _serversEdited = false;
+    _edited.clear();
     advanced = p.id == 'imap' || p.id == 'jmap';
   }
 
-  void _serverTyped() {
-    if (!_applying) _serversEdited = true;
-  }
+  void Function() _typed(TextEditingController c) => () {
+        if (!_applying) _edited.add(c);
+      };
 
   void _choose(AccountPreset p) => setState(() {
         _presetChosen = true;
@@ -135,17 +142,20 @@ class SetupPageState extends State<SetupPage> {
     if (_presetChosen || busy) return;
     // Another address: what was found for the old one never goes with it.
     if (_foundFor.isNotEmpty && email.text.trim().toLowerCase() != _foundFor) {
-      final keepTyped = _serversEdited;
       setState(() {
         _foundFor = '';
         _foundNeedsConfirm = false;
+        _foundImap = _foundSmtp = '';
         found = '';
-        if (!keepTyped) {
-          _apply(presetById('imap'));
-          _applying = true;
-          user.clear();
-          _applying = false;
-        }
+        // Every field the lookup filled goes; what the user typed stays.
+        final blank = presetById('imap');
+        _applying = true;
+        if (!_edited.contains(imapHost)) imapHost.text = blank.imapHost;
+        if (!_edited.contains(imapPort)) imapPort.text = '${blank.imapPort}';
+        if (!_edited.contains(smtpHost)) smtpHost.text = blank.smtpHost;
+        if (!_edited.contains(smtpPort)) smtpPort.text = '${blank.smtpPort}';
+        if (!_edited.contains(user)) user.clear();
+        _applying = false;
       });
     }
     final p = presetForAddress(email.text);
@@ -193,6 +203,10 @@ class SetupPageState extends State<SetupPage> {
         }
         return;
       }
+      if (f.hint != SignInHint.none && _serversEdited) {
+        found = tr('Servers were found, but you changed them by hand: yours stay.');
+        return;
+      }
       switch (f.hint) {
         case SignInHint.google:
           _apply(presetById('google'));
@@ -216,6 +230,8 @@ class SetupPageState extends State<SetupPage> {
           _applying = false;
           _foundFor = address.toLowerCase();
           _foundNeedsConfirm = f.needsConfirm(address);
+          _foundImap = f.imapHost;
+          _foundSmtp = f.smtpHost;
           advanced = _foundNeedsConfirm;
           final from = switch (f.by) {
             FoundBy.provider => tr('the provider\'s own settings'),
@@ -263,7 +279,9 @@ class SetupPageState extends State<SetupPage> {
       setState(() => problem = tr('Wait a moment: the mail servers are still being looked up.'));
       return;
     }
-    if (_foundNeedsConfirm && _foundFor == email.text.trim().toLowerCase() && !_serversEdited) {
+    // A password goes to DNS-found hosts only after an OK, whatever else was edited.
+    final dnsHostsKept = imapHost.text.trim().toLowerCase() == _foundImap || smtpHost.text.trim().toLowerCase() == _foundSmtp;
+    if (_foundNeedsConfirm && _foundFor == email.text.trim().toLowerCase() && dnsHostsKept) {
       final ok = await showDialog<bool>(
         context: context,
         builder: (context) => AlertDialog(

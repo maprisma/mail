@@ -84,6 +84,14 @@ void main() {
     expect(const FoundServers(by: FoundBy.srv, imapHost: 'mail.srv.example', smtpHost: 'smtp.srv.example').needsConfirm('a@srv.example'), isFalse);
   });
 
+  test('Codex round 2: user names compared exactly; a later SMTP entry with the same user is taken', () {
+    final caseDiff = ispdbXml.replaceFirst('%EMAILLOCALPART%</username><authentication>password-cleartext</authentication>\n    </outgoingServer>', 'ADA</username><authentication>password-cleartext</authentication>\n    </outgoingServer>');
+    expect(parseAutoconfig(caseDiff, 'ada@example.net', FoundBy.ispdb), isNull);
+    final twoSmtp = ispdbXml.replaceFirst('<outgoingServer type="smtp">', '<outgoingServer type="smtp"><hostname>first.example.net</hostname><port>465</port><socketType>SSL</socketType><username>%EMAILADDRESS%</username></outgoingServer>\n    <outgoingServer type="smtp">');
+    final f = parseAutoconfig(twoSmtp, 'ada@example.net', FoundBy.ispdb)!;
+    expect(f.smtpHost, 'smtp.example.net');
+  });
+
   test('servers omamail would talk to the wrong way are refused', () {
     final odd = ispdbXml.replaceAll('<port>587</port><socketType>STARTTLS', '<port>2525</port><socketType>STARTTLS');
     expect(parseAutoconfig(odd, 'ada@example.net', FoundBy.ispdb), isNull);
