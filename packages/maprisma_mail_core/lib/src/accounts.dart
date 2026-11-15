@@ -226,7 +226,14 @@ final class SignInFlow {
 typedef MicrosoftAdded = ({String id, String graphProblem});
 
 final class AccountSetup {
-  AccountSetup(this.api, {this.clearRegistry, OAuthClientStore? clients, this.pause = _pause}) : clients = clients ?? MemoryOAuthClientStore();
+  AccountSetup(this.api, {this.clearRegistry, OAuthClientStore? clients, this.pause = _pause, bool Function()? omamailInstalled})
+      : clients = clients ?? MemoryOAuthClientStore(),
+        omamailInstalled = omamailInstalled ?? _no;
+
+  /// A real omamail install seems to share the keyring (MailPaths.omamailInstalled): a token
+  /// whose earlier state is unknown is then never deleted.
+  final bool Function() omamailInstalled;
+  static bool _no() => false;
   final MailApi api;
 
   /// The Google clients and the last Microsoft client ID (FileOAuthClientStore in the app).
@@ -339,6 +346,12 @@ final class AccountSetup {
   }) async {
     if (!validGoogleClientId(client.clientId)) throw SetupProblem('google_client_invalid');
     final hint = validEmail(loginHint.trim()) ? loginHint.trim() : '';
+    // The backend stores the new refresh token under the address Google names as soon as the
+    // browser comes back, over whatever was there: the keyring item omamail shares
+    // (docs/architecture.md, "Keyring"). What it held for the expected address is read first
+    // (kept in memory only), so a sign-in that does not end in a saved account can put it back.
+    final before = hint.isEmpty ? null : await _tokenBefore('google-refresh-token', hint.toLowerCase(), client.clientId);
+    _stopIfCancelled(flow);
     Map<String, dynamic>? begun;
     for (var port = googleLoopbackPort; port < googleLoopbackPort + 10 && begun == null; port++) {
       _stopIfCancelled(flow);
@@ -356,6 +369,14 @@ final class AccountSetup {
       if (flowId.isNotEmpty) await _quietly(() => api.authCancel(flowId));
       throw SetupProblem('google_failed');
     }
+    // Undoes what a finished flow stored, for a sign-in that ends without a saved account.
+    Future<void> undo(Map<String, dynamic> finished) async {
+      final email = asText(asMap(finished['profile'])['emailAddress']).trim().toLowerCase();
+      if (finished['status'] != 200 || !validEmail(email)) return;
+      final existed = (await entries()).any((a) => a['id'] == email);
+      await _restoreToken('google-refresh-token', email, client.clientId, email == hint.toLowerCase() ? before : null, existed: existed);
+    }
+
     Map<String, dynamic> done;
     try {
       if (flow.cancelled) throw SetupProblem('cancelled');
@@ -384,8 +405,26 @@ final class AccountSetup {
         break;
       }
     } on SetupProblem catch (p) {
-      if (p.code == 'cancelled' || p.code == 'signin_timeout') await _quietly(() => api.authCancel(flowId));
+      if (p.code == 'cancelled' || p.code == 'signin_timeout') {
+        // The browser may have come back since the last poll (the token is stored then): one
+        // more poll tells; a finished flow is undone, a running one ends.
+        Map<String, dynamic>? last;
+        try {
+          last = await api.authPoll(flowId);
+        } on RpcError {
+          last = null;
+        }
+        if (last != null && last['pending'] != true) {
+          await undo(last);
+        } else {
+          await _quietly(() => api.authCancel(flowId));
+        }
+      }
       rethrow;
+    }
+    if (flow.cancelled) {
+      await undo(done);
+      throw SetupProblem('cancelled');
     }
     final status = done['status'] is int ? done['status'] as int : 0;
     if (status != 200) {
@@ -401,15 +440,26 @@ final class AccountSetup {
     flow._show('saving');
     final id = email.toLowerCase();
     final existed = (await entries()).any((a) => a['id'] == id);
+    final previous = id == hint.toLowerCase() ? before : null;
+    Future<void> rollBack() => _restoreToken('google-refresh-token', id, client.clientId, previous, existed: existed);
+    if (flow.cancelled) {
+      await rollBack();
+      throw SetupProblem('cancelled');
+    }
     try {
       clients.saveGoogleClient(id, client);
     } on Object {
-      if (!existed) await _quietly(() => api.oauthTokenDelete('google-refresh-token', id, client.clientId));
+      await rollBack();
       throw SetupProblem('client_save_failed');
     }
     final entry = <String, Object?>{'provider': 'gmail', 'email': email, 'clientId': client.clientId};
     if (label.trim().isNotEmpty) entry['label'] = label.trim();
     if (senderName.trim().isNotEmpty) entry['senderName'] = senderName.trim();
+    if (flow.cancelled) {
+      await rollBack();
+      throw SetupProblem('cancelled');
+    }
+    // From here the account is saved: a Cancel now is too late and changes nothing.
     try {
       await _edit((accounts) {
         final i = accounts.indexWhere((a) => _idOf(a) == id);
@@ -420,9 +470,7 @@ final class AccountSetup {
         }
       }, activeId: id);
     } on Object {
-      // A new account that could not be saved leaves no refresh token behind (an account
-      // signed in again keeps its new, working one).
-      if (!existed) await _quietly(() => api.oauthTokenDelete('google-refresh-token', id, client.clientId));
+      await rollBack();
       rethrow;
     }
     // A cached token of an earlier grant (the same address signed in again) goes.
@@ -627,23 +675,22 @@ final class AccountSetup {
 
   /// Removes [id] from the registry and stops its checks. Its keyring entry is deleted only
   /// with [deleteSecret]: omamail itself reads the same entry (see docs/architecture.md). For
-  /// Gmail and Outlook that is the refresh token (Outlook's `auth.clear` needs the saved entry,
-  /// so it runs before the entry goes).
+  /// Gmail and Outlook that is the refresh token, deleted only after the entry is gone.
   Future<void> remove(String id, {required bool deleteSecret}) async {
     final entry = (await entries()).where((a) => a['id'] == id).firstOrNull ?? const <String, dynamic>{};
     final provider = asText(entry['provider']).isEmpty ? (id.contains(':') ? id.substring(0, id.indexOf(':')) : 'gmail') : asText(entry['provider']).toLowerCase();
     final clientId = provider == 'gmail' ? (asText(entry['clientId']).isNotEmpty ? asText(entry['clientId']) : clients.googleClient(id)?.clientId ?? '') : asText(entry['clientId']);
-    var tokenCleared = false;
-    if (provider == 'outlook') {
-      await _quietly(() => api.authInvalidate(id));
-      if (deleteSecret && clientId.isNotEmpty) tokenCleared = await _quietly(() => api.authClear(id, clientId));
-    }
+    // The entry goes first: when that fails, the account stays and so does its sign-in.
     await _edit((accounts) => accounts.removeWhere((a) => _idOf(a) == id), released: [id]);
     await _quietly(() => api.mailUnwatch(id));
     if (provider == 'gmail') await _quietly(() => api.gmailInvalidate(id));
+    if (provider == 'outlook') await _quietly(() => api.authInvalidate(id));
     if (deleteSecret) {
       if (provider == 'gmail' || provider == 'outlook') {
-        if (clientId.isNotEmpty && !tokenCleared) {
+        // credentials.delete names the exact item ({service: omamail, kind, client-id, account});
+        // auth.clear would need the entry just removed. With the entry gone the backend has
+        // nothing left to refresh it with, so no rotation can write it back.
+        if (clientId.isNotEmpty) {
           await _quietly(() => api.oauthTokenDelete(provider == 'gmail' ? 'google-refresh-token' : 'outlook-refresh-token', id, clientId));
         }
       } else {
@@ -651,6 +698,37 @@ final class AccountSetup {
       }
     }
     await _quietly(() => api.cacheBodyClear(id));
+  }
+
+  /// What the keyring held for [accountId] and [clientId] before a sign-in: `found` and the
+  /// secret (in memory only, to put it back), or null when it cannot be told (no keyring).
+  Future<({bool found, String secret})?> _tokenBefore(String kind, String accountId, String clientId) async {
+    try {
+      final got = await api.oauthTokenGet(kind, accountId, clientId);
+      final secret = asText(got['secret']);
+      return (found: got['found'] == true && secret.isNotEmpty, secret: secret);
+    } on RpcError catch (e) {
+      // omamail's credentials.get answers a missing item as credential_missing.
+      if (e.message == 'credential_missing') return (found: false, secret: '');
+      return null;
+    }
+  }
+
+  /// After a sign-in that ends without a saved account: the keyring goes back to [before]. An
+  /// account Mail already had keeps the new (working) token; when [before] is not known, the
+  /// token is deleted only if no omamail install could be sharing the item.
+  Future<void> _restoreToken(String kind, String accountId, String clientId, ({bool found, String secret})? before, {required bool existed}) async {
+    if (existed) return;
+    if (before != null) {
+      if (before.found) {
+        await _quietly(() => api.oauthTokenPut(kind, accountId, clientId, before.secret));
+      } else {
+        await _quietly(() => api.oauthTokenDelete(kind, accountId, clientId));
+      }
+      return;
+    }
+    if (omamailInstalled()) return;
+    await _quietly(() => api.oauthTokenDelete(kind, accountId, clientId));
   }
 
   /// Runs [call]; an RpcError (not watched, already gone, no keyring) is no failure here.

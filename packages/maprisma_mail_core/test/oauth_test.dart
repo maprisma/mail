@@ -210,6 +210,52 @@ void main() {
       expect(() => setupOn(fake).addGoogle(client: const GoogleClient(clientId: 'nope'), flow: SignInFlow(), openBrowser: (_) {}), problem('google_client_invalid'));
     });
 
+    test('Cancel while the finishing poll is on its way: nothing saved, the token undone', () async {
+      final fake = FakeMailBackend()..googlePendingPolls = 1;
+      final clients = MemoryOAuthClientStore();
+      final flow = SignInFlow();
+      var polls = 0;
+      fake.beforeAnswer = (method) {
+        if (method == 'auth.poll' && ++polls == 2) flow.cancel();
+      };
+      await expectLater(setupOn(fake, clients: clients).addGoogle(client: client, flow: flow, openBrowser: (_) {}), problem('cancelled'));
+      expect(fake.registry['accounts'], isEmpty);
+      expect(clients.googleClient(), isNull);
+      expect(fake.secrets.keys.where((k) => k.startsWith('google-refresh-token/')), isEmpty);
+    });
+
+    test('Cancel after the browser came back but before the next poll: the stored token is undone', () async {
+      final fake = FakeMailBackend()..googlePendingPolls = 1;
+      final flow = SignInFlow();
+      final setup = setupOn(fake, pause: (_) async {
+        // The first poll answered pending; the backend has stored the grant meanwhile.
+        if (fake.calls.where((c) => c == 'auth.poll').length == 1) flow.cancel();
+      });
+      await expectLater(setup.addGoogle(client: client, flow: flow, openBrowser: (_) {}), problem('cancelled'));
+      expect(fake.registry['accounts'], isEmpty);
+      expect(fake.secrets.keys.where((k) => k.startsWith('google-refresh-token/')), isEmpty);
+      expect(fake.googleFlows, isEmpty, reason: 'the flow is finished or cancelled, never left running');
+    });
+
+    test("a failed save puts omamail's token for the address back", () async {
+      final fake = FakeMailBackend()..failing['accounts.save'] = 'accounts_write_failed';
+      fake.secrets['google-refresh-token/me@gmail.com/${client.clientId}'] = 'omamail-token';
+      await expectLater(setupOn(fake).addGoogle(client: client, flow: SignInFlow(), openBrowser: (_) {}, loginHint: 'me@gmail.com'), problem('save_failed'));
+      expect(fake.secrets['google-refresh-token/me@gmail.com/${client.clientId}'], 'omamail-token');
+    });
+
+    test('an earlier token that could not be known is never deleted while omamail is installed', () async {
+      final fake = FakeMailBackend()..failing['accounts.save'] = 'accounts_write_failed';
+      final setup = AccountSetup(MailApi(fake), pause: (_) async {}, omamailInstalled: () => true);
+      // No address typed: which address Google names is not known before.
+      await expectLater(setup.addGoogle(client: client, flow: SignInFlow(), openBrowser: (_) {}), problem('save_failed'));
+      expect(fake.secrets['google-refresh-token/me@gmail.com/${client.clientId}'], 'google-refresh');
+      // Signed in as another address than typed: the same.
+      fake.googleEmail = 'other@gmail.com';
+      await expectLater(setup.addGoogle(client: client, flow: SignInFlow(), openBrowser: (_) {}, loginHint: 'me@gmail.com'), problem('save_failed'));
+      expect(fake.secrets['google-refresh-token/other@gmail.com/${client.clientId}'], 'google-refresh');
+    });
+
     test('a registry that cannot be saved leaves no refresh token of a new account', () async {
       final fake = FakeMailBackend()..failing['accounts.save'] = 'accounts_write_failed';
       await expectLater(setupOn(fake).addGoogle(client: client, flow: SignInFlow(), openBrowser: (_) {}), problem('save_failed'));
@@ -380,17 +426,35 @@ void main() {
       expect(fake.calls, contains('gmail.invalidate'));
     });
 
-    test('Outlook: auth.clear while the entry is still saved', () async {
+    test('Outlook: the entry goes first, then the exact keyring item', () async {
       final fake = FakeMailBackend();
       final setup = setupOn(fake);
       final added = await setup.addMicrosoft(email: 'me@outlook.com', clientId: msClient, flow: SignInFlow(), openBrowser: (_) {});
       fake.registry['accounts'] = [...fake.registry['accounts'] as List, {'provider': 'imap', 'email': 'keep@example.org'}];
       fake.calls.clear();
+      fake.callParams.clear();
       await setup.remove(added.id, deleteSecret: true);
-      expect(fake.calls.indexOf('auth.clear'), greaterThanOrEqualTo(0));
-      expect(fake.calls.indexOf('auth.clear'), lessThan(fake.calls.indexOf('accounts.save')));
+      final delete = fake.calls.indexOf('credentials.delete');
+      expect(delete, greaterThan(fake.calls.indexOf('accounts.save')));
+      expect(fake.callParams[delete], {'kind': 'outlook-refresh-token', 'accountId': 'outlook:me@outlook.com', 'clientId': msClient});
+      expect(fake.calls, isNot(contains('auth.clear')));
       expect(fake.secrets.keys.where((k) => k.startsWith('outlook-refresh-token/')), isEmpty);
       expect(registryAccounts(fake).single['email'], 'keep@example.org');
+    });
+
+    test('a removal that fails signs nobody out', () async {
+      final fake = FakeMailBackend();
+      final setup = setupOn(fake);
+      final ms = await setup.addMicrosoft(email: 'me@outlook.com', clientId: msClient, flow: SignInFlow(), openBrowser: (_) {});
+      final google = await setup.addGoogle(client: client, flow: SignInFlow(), openBrowser: (_) {});
+      fake.calls.clear();
+      fake.failing['accounts.save'] = 'accounts_busy';
+      await expectLater(setup.remove(ms.id, deleteSecret: true), problem('accounts_busy'));
+      await expectLater(setup.remove(google, deleteSecret: true), problem('accounts_busy'));
+      expect(fake.calls, isNot(anyOf(contains('auth.clear'), contains('credentials.delete'))));
+      expect(fake.secrets['outlook-refresh-token/outlook:me@outlook.com/$msClient'], 'ms-refresh');
+      expect(fake.secrets['google-refresh-token/me@gmail.com/${client.clientId}'], 'google-refresh');
+      expect(registryAccounts(fake), hasLength(2));
     });
 
     test('Outlook without deleting: the token stays, its cached access goes', () async {

@@ -140,6 +140,10 @@ final class FakeMailBackend implements RpcCaller {
 
   /// The Google client of each flow (auth.begin's clientId).
   final flowClients = <String, String>{};
+  void _storeGoogleGrant(String flow) => secrets['google-refresh-token/${googleEmail.toLowerCase()}/${flowClients[flow]}'] = 'google-refresh';
+
+  /// Runs before each answer (a test acting while a call is on its way, e.g. a Cancel).
+  void Function(String method)? beforeAnswer;
 
   /// kind/accountId, plus /clientId for the OAuth refresh tokens.
   static String _secretKey(Map<String, Object?> p) => '${p['kind']}/${p['accountId']}${p['clientId'] != null ? '/${p['clientId']}' : ''}';
@@ -223,6 +227,7 @@ final class FakeMailBackend implements RpcCaller {
       final late = throwAfterGate.remove(method);
       if (late != null) throw RpcError(-32000, late, method);
     }
+    beforeAnswer?.call(method);
     final result = _answer(method, params);
     final lose = losingReplies[method] ?? 0;
     if (lose > 0) {
@@ -291,6 +296,9 @@ final class FakeMailBackend implements RpcCaller {
         if (left == null) throw RpcError(-32000, 'auth_flow_missing', method);
         if (left > 0) {
           googleFlows[flow] = left - 1;
+          // The browser came back after this poll: the backend stores the grant at once,
+          // before the next poll tells the app (omamail's finish_google).
+          if (left == 1 && googlePollError == null && googleTokenError == null) _storeGoogleGrant(flow);
           return {'pending': true};
         }
         googleFlows.remove(flow);
@@ -298,7 +306,7 @@ final class FakeMailBackend implements RpcCaller {
         if (pollError != null) throw RpcError(-32000, pollError, method);
         final tokenError = googleTokenError;
         if (tokenError != null) return {'status': 400, 'body': jsonEncode({'error': tokenError})};
-        secrets['google-refresh-token/${googleEmail.toLowerCase()}/${flowClients[flow]}'] = 'google-refresh';
+        _storeGoogleGrant(flow);
         return {
           'status': 200,
           'body': jsonEncode({'access_token': 'google-access', 'expires_in': 3599, 'scope': 'https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.send', 'token_type': 'Bearer'}),
