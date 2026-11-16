@@ -274,6 +274,56 @@ void main() {
       expect(c.hasPending, isFalse);
     });
 
+    test('Undo after going to another list and back: the row shows again', () async {
+      final (c, fake) = await started();
+      c.actionDelay = const Duration(seconds: 30);
+      final ids = [for (final m in c.messages) m.id];
+      await c.act(MailOperation.archive, ids: [ids[0]]);
+      await c.selectMailbox('sent');
+      await c.selectMailbox('inbox');
+      expect(c.messages.map((m) => m.id), isNot(contains(ids[0])), reason: 'hidden while it waits');
+      c.undoLast();
+      await settle();
+      expect(c.messages.map((m) => m.id), contains(ids[0]));
+      c.dispose();
+    });
+
+    test('Undo reopens the message the reader showed; another one opened since stays', () async {
+      final (c, _) = await started();
+      c.actionDelay = const Duration(seconds: 30);
+      final ids = [for (final m in c.messages) m.id];
+      await c.open(ids[0]);
+      await c.act(MailOperation.archive);
+      await settle();
+      expect(c.reader!.id, ids[1], reason: 'moved on');
+      c.undoLast();
+      await settle();
+      expect(c.reader!.id, ids[0]);
+      // archived from the list while nothing was open; then another message is opened
+      c.closeReader();
+      await c.act(MailOperation.trash, ids: [ids[3]]);
+      await c.open(ids[1]);
+      c.undoLast();
+      await settle();
+      expect(c.reader!.id, ids[1]);
+      c.dispose();
+    });
+
+    test('two flushes at once send each action once; rows on their way stay hidden', () async {
+      final (c, fake) = await started();
+      c.actionDelay = const Duration(seconds: 30);
+      final ids = [for (final m in c.messages) m.id];
+      await c.act(MailOperation.archive, ids: [ids[0]]);
+      final first = c.flushPending();
+      final second = c.flushPending();
+      expect(c.hasPending, isTrue);
+      expect(c.canUndo, isFalse, reason: 'on its way: no Undo');
+      await Future.wait([first, second]);
+      expect(fake.calls.where((m) => m == 'mail.act'), hasLength(1));
+      expect(folder(fake, 'archive'), [ids[0]]);
+      expect(c.hasPending, isFalse);
+    });
+
     test('a failure after the delay puts the rows back and says so', () async {
       final (c, fake) = await started();
       c.actionDelay = delay;

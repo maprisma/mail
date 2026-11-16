@@ -57,6 +57,7 @@ class MailHomeState extends State<MailHome> {
   final searchFocus = FocusNode();
   final readerScroll = ScrollController();
   int _noticeShown = 0;
+  bool _undoShown = false;
 
   /// The summary the user asked for in the open conversation (Shift+S), if any.
   SummaryRequest? summary;
@@ -102,15 +103,21 @@ class MailHomeState extends State<MailHome> {
         ..result = cached
         ..running = false);
     }
+    // The action reached the server: its Undo button goes (it would only say too late).
+    if (_undoShown && !mail.canUndo && mounted) {
+      _undoShown = false;
+      ScaffoldMessenger.maybeOf(context)?.hideCurrentSnackBar();
+    }
     final n = mail.notice;
     if (n != null && n.serial != _noticeShown && mounted) {
+      _undoShown = n.undo;
       _noticeShown = n.serial;
       final messenger = ScaffoldMessenger.maybeOf(context);
       messenger?.hideCurrentSnackBar();
       messenger?.showSnackBar(SnackBar(
         key: ValueKey('notice-${n.code}'),
         content: Text(noticeText(n)),
-        duration: n.code == 'send_queued' ? Duration(seconds: mail.undoSeconds.clamp(2, 60)) : (n.undo ? mail.actionDelay : const Duration(seconds: 4)),
+        duration: n.code == 'send_queued' ? Duration(seconds: mail.undoSeconds.clamp(2, 60)) : (n.undo ? mail.actionDelay + const Duration(seconds: 5) : const Duration(seconds: 4)),
         action: n.code == 'send_queued'
             ? SnackBarAction(label: tr('Undo'), onPressed: undoSend)
             : (n.undo ? SnackBarAction(key: const ValueKey('undo-action'), label: '${tr('Undo')} (z)', onPressed: () => mail.undoLast()) : null),

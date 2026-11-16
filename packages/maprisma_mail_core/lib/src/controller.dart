@@ -99,8 +99,15 @@ final class MailController extends Notifier {
 
   final _pending = <_PendingAction>[];
 
-  /// Actions still waiting for the server (the runner hides instead of quitting meanwhile).
-  bool get hasPending => _pending.isNotEmpty;
+  /// Actions whose wait is over and whose call runs: their rows stay hidden until it answers.
+  final _executing = <_PendingAction, Future<bool>>{};
+
+  /// Actions waiting for the server or on their way to it.
+  bool get hasPending => _pending.isNotEmpty || _executing.isNotEmpty;
+
+  /// Undo can still cancel something (the snackbar's button goes when this turns false).
+  bool get canUndo => _pending.isNotEmpty;
+  Future<void>? _flushing;
 
   // --- state ----------------------------------------------------------------------------
   bool started = false;
@@ -609,6 +616,7 @@ final class MailController extends Notifier {
     final removes = op == MailOperation.archive || op == MailOperation.trash || op == MailOperation.spam ||
         (mailbox == 'unread' && op == MailOperation.read && !quiet) || (mailbox == 'starred' && op == MailOperation.unstar);
     final readerWasOpen = reader != null && targetIds.contains(reader!.id);
+    final openBefore = reader?.id;
     if (removes) {
       final firstIndex = messages.indexWhere((m) => targetIds.contains(m.id));
       messages = [for (final m in messages) if (!targetIds.contains(m.id)) m];
@@ -649,7 +657,8 @@ final class MailController extends Notifier {
     notify();
     final undoable = removes && !quiet && actionDelay > Duration.zero && (op == MailOperation.archive || op == MailOperation.trash || op == MailOperation.spam);
     if (undoable) {
-      _defer(_PendingAction(a.id, targetIds, view, before, beforeCursor, () => _send(a.id, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes, told: true)));
+      _defer(_PendingAction(a.id, targetIds, view, before, beforeCursor, () => _send(a.id, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes, told: true),
+          readerId: readerWasOpen ? openBefore : null, nextReaderId: reader?.id));
       tell('done_${op.name}', [targetIds.length], false, true);
       return true;
     }
@@ -736,6 +745,8 @@ final class MailController extends Notifier {
     final before = List<Summary>.of(messages);
     final beforeCursor = cursor;
     final view = _view;
+    final readerWasOpen = reader != null && moving.contains(reader!.id);
+    final openBefore = reader?.id;
     messages = [for (final m in messages) if (!moving.contains(m.id)) m];
     checked.removeAll(moving);
     cursor = cursor.clamp(0, messages.isEmpty ? 0 : messages.length - 1);
@@ -754,7 +765,7 @@ final class MailController extends Notifier {
     }
 
     if (actionDelay > Duration.zero) {
-      _defer(_PendingAction(a.id, moving, view, before, beforeCursor, () => send(told: true)));
+      _defer(_PendingAction(a.id, moving, view, before, beforeCursor, () => send(told: true), readerId: readerWasOpen ? openBefore : null, nextReaderId: reader?.id));
       tell('done_move', [moving.length, folder], false, true);
       return;
     }
@@ -762,7 +773,7 @@ final class MailController extends Notifier {
   }
 
   // --- Undo (z, the snackbar) -----------------------------------------------------------------
-  Set<String> _pendingIds(String accountId) => {for (final p in _pending) if (p.accountId == accountId) ...p.ids};
+  Set<String> _pendingIds(String accountId) => {for (final p in [..._pending, ..._executing.keys]) if (p.accountId == accountId) ...p.ids};
 
   void _defer(_PendingAction p) {
     _pending.add(p);
@@ -772,8 +783,15 @@ final class MailController extends Notifier {
   Future<void> _runPending(_PendingAction p) async {
     if (!_pending.remove(p)) return;
     p.timer?.cancel();
+    final call = p.run();
+    _executing[p] = call;
     notify();
-    await p.run();
+    try {
+      await call;
+    } finally {
+      _executing.remove(p);
+      notify();
+    }
   }
 
   /// z / the snackbar's Undo: the last waiting action is cancelled (it never reached the server)
@@ -788,12 +806,15 @@ final class MailController extends Notifier {
     p.timer?.cancel();
     _restore(p);
     tell('undone', [p.ids.length]);
+    // Another list is shown (account, mailbox or search changed meanwhile): it hid the rows
+    // while they waited; load it again so they show.
+    if (p.view != _view && p.accountId == activeId) unawaited(load(quiet: true));
     return true;
   }
 
   /// Undo's rows back into the list as it is now (rows that came meanwhile stay): each after the
-  /// nearest row that was above it before. The cursor goes to the first; a reader that moved on
-  /// shows it again.
+  /// nearest row that was above it before. The cursor goes to the first; when the reader showed
+  /// one of them (and moved on or closed), it shows that one again.
   void _restore(_PendingAction p) {
     if (p.view != _view) {
       notify();
@@ -819,17 +840,29 @@ final class MailController extends Notifier {
     }
     messages = out;
     if (first != null) {
-      cursor = messages.indexWhere((m) => m.id == first);
-      if (reader != null) unawaited(open(first));
+      final back = p.readerId;
+      // The reader showed one of them and still shows what the action left it on (the next
+      // message, or nothing): it shows that one again. Another message opened since stays.
+      if (back != null && listed.contains(back) && reader?.id == p.nextReaderId) {
+        cursor = messages.indexWhere((m) => m.id == back);
+        unawaited(open(back));
+      } else {
+        cursor = messages.indexWhere((m) => m.id == first);
+      }
     }
     notify();
   }
 
-  /// Quitting: every waiting action goes to the server now.
-  Future<void> flushPending() async {
-    final all = List.of(_pending);
-    await Future.wait([for (final p in all) _runPending(p)]);
-  }
+  /// Quitting: every waiting action goes to the server now, and this waits for those already on
+  /// their way. One flush at a time: a second quit waits for the same one.
+  Future<void> flushPending() => _flushing ??= () async {
+        try {
+          final all = List.of(_pending);
+          await Future.wait([for (final p in all) _runPending(p), ..._executing.values]);
+        } finally {
+          _flushing = null;
+        }
+      }();
 
   // --- for the AI ---------------------------------------------------------------------------
   /// A message's view for the AI (`reader.open`, never marks it read).
@@ -1216,7 +1249,10 @@ final class SendProblem implements Exception {
 
 /// An archive, trash, spam or move waiting [MailController.actionDelay] for the server.
 final class _PendingAction {
-  _PendingAction(this.accountId, this.ids, this.view, this.before, this.beforeCursor, this.run);
+  _PendingAction(this.accountId, this.ids, this.view, this.before, this.beforeCursor, this.run, {this.readerId, this.nextReaderId});
+
+  /// The message the reader showed, if the action took it; the one it showed right after.
+  final String? readerId, nextReaderId;
   final String accountId;
   final List<String> ids;
   final int view;

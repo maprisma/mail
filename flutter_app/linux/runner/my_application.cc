@@ -32,6 +32,8 @@ struct _MyApplication {
   gboolean keep;
   // --hidden (the bar icon at login): the first start shows no window until it is asked to.
   gboolean start_hidden;
+  // A quit was asked for (the 30 s fallback runs once).
+  gboolean quitting;
   // Dart said "ready"; until then second-start commands wait in `pending` ((s@as): the action
   // and its words).
   gboolean ready;
@@ -364,14 +366,16 @@ static gboolean force_quit_cb(gpointer user_data) {
 }
 
 // Asks Dart to send what waits for Undo ("quit-request"); Dart answers "quit-now". A Dart that
-// does not answer within 6 s does not keep the app alive.
+// does not answer within 30 s (it waits up to 25 s for a restarting backend) does not keep the
+// app alive. A second quit meanwhile only asks again (Dart's flush is one for both).
 static void request_quit(MyApplication* self) {
   if (self->window_channel == nullptr || !self->ready) {
     g_application_quit(G_APPLICATION(self));
     return;
   }
   fl_method_channel_invoke_method(self->window_channel, "quit-request", nullptr, nullptr, nullptr, nullptr);
-  g_timeout_add_seconds(6, force_quit_cb, self);
+  if (!self->quitting) g_timeout_add_seconds(30, force_quit_cb, self);
+  self->quitting = TRUE;
 }
 
 // --toggle (the bar icon, the applet, Maprisma Shell): a shown window hides, in front or not (a

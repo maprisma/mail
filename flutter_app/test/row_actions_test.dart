@@ -280,4 +280,15 @@ void main() {
     expect(w.fake.folders['imap:me@example.org']!['trash'] ?? const [], isEmpty);
     expect(w.fake.folders['imap:me@example.org']!['archive'] ?? const [], isEmpty);
   });
+
+  testWidgets('the Undo button goes once the action has reached the server', (tester) async {
+    final w = await openWindow(tester);
+    w.mail.actionDelay = const Duration(seconds: 2);
+    await key(tester, LogicalKeyboardKey.keyE, character: 'e');
+    expect(find.byKey(const ValueKey('undo-action')), findsOneWidget);
+    await tester.pump(const Duration(milliseconds: 2100));
+    await settle(tester);
+    expect(w.fake.folders['imap:me@example.org']!['archive'], hasLength(1));
+    expect(find.byKey(const ValueKey('undo-action')), findsNothing);
+  });
 }
