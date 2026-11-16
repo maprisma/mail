@@ -18,7 +18,7 @@
   "Checking Microsoft Graph…": "Checking Microsoft Graph…",
   "Checking the mailbox…": "Checking the mailbox…",
   "Clear the selection": "Clear the selection",
-  "Closing the window only hides it, and Maprisma Mail starts hidden when you log in, so the bar icon shows new mail. Quit Maprisma Mail in the bar icon's menu ends it.": "Closing the window only hides it, and Maprisma Mail starts hidden when you log in, so the bar icon shows new mail. Quit Maprisma Mail in the bar icon's menu ends it.",
+  "Closing the window only hides it, and Maprisma Mail starts hidden when you log in, so the bar icon shows new mail. Ctrl+Q ends it (on KDE and Hyprland also Quit Maprisma Mail in the bar icon's menu).": "Closing the window only hides it, and Maprisma Mail starts hidden when you log in, so the bar icon shows new mail. Ctrl+Q ends it (on KDE and Hyprland also Quit Maprisma Mail in the bar icon's menu).",
   "Code copied": "Code copied",
   "Copy": "Copy",
   "Copy the Application (client) ID from the app’s Overview into the field below.": "Copy the Application (client) ID from the app’s Overview into the field below.",

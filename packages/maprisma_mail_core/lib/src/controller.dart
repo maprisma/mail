@@ -153,6 +153,11 @@ final class MailController extends Notifier {
       final snapshot = await api.providersSnapshot();
       providers = {for (final e in snapshot.entries) if (e.value is Map) e.key: ProviderInfo(asMap(e.value))};
       await reloadAccounts();
+      // Mail left waiting in the outbox by an earlier run: known before "started" (the runner
+      // refuses Quit while it waits, and is told "ready" only after this).
+      for (final a in accounts) {
+        await _refreshOutbox(a.id);
+      }
       started = true;
       startError = '';
       notify();

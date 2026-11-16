@@ -54,6 +54,10 @@ abstract final class AppWindow {
   /// Mail waits in the outbox: the close button hides instead of quitting (and `--quit` waits).
   static Future<void> busy(bool value) => _call('busy', value);
 
+  /// Ctrl+Q: Maprisma Mail ends (as Quit Maprisma Mail in the bar icon's menu); not while mail
+  /// waits in the outbox or a message is being written (the window stays).
+  static Future<void> quit() => _call('quit');
+
   /// Settings › Keep checking for mail when the window is closed: the close button hides the
   /// window instead of quitting, so the backend goes on checking and the bar icon shows new mail.
   static Future<void> keep(bool value) => _call('keep', value);

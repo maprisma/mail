@@ -55,7 +55,7 @@
   "Clear the search": "Zoekopdracht wissen",
   "Clear the selection": "Selectie wissen",
   "Close": "Sluiten",
-  "Closing the window only hides it, and Maprisma Mail starts hidden when you log in, so the bar icon shows new mail. Quit Maprisma Mail in the bar icon's menu ends it.": "Het venster sluiten verbergt het alleen, en Maprisma Mail start verborgen bij het aanmelden, zodat het balkpictogram nieuwe e-mail toont. ‘Maprisma Mail afsluiten’ in het menu van het pictogram beëindigt het.",
+  "Closing the window only hides it, and Maprisma Mail starts hidden when you log in, so the bar icon shows new mail. Ctrl+Q ends it (on KDE and Hyprland also Quit Maprisma Mail in the bar icon's menu).": "Het venster sluiten verbergt het alleen, en Maprisma Mail start verborgen bij het aanmelden, zodat het balkpictogram nieuwe e-mail toont. Ctrl+Q beëindigt het (op KDE en Hyprland ook ‘Maprisma Mail afsluiten’ in het menu van het pictogram).",
   "Code copied": "Code gekopieerd",
   "Compose": "Opstellen",
   "Conversation · {0} messages": "Gesprek · {0} berichten",

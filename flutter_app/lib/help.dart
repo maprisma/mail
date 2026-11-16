@@ -37,6 +37,7 @@ List<(String, String)> keyTable() => [
       ('[', tr('Show or hide the sidebar')),
       ('F5, Ctrl+R', tr('Check for mail')),
       ('Ctrl+,', tr('Open settings')),
+      ('Ctrl+Q', tr('Quit Maprisma Mail')),
       ('F12', tr('Save a screenshot of the window')),
       ('?', tr('Show all keys')),
       ('Esc', tr('Back, or close the window')),

@@ -448,6 +448,11 @@ class MailHomeState extends State<MailHome> {
       openSettings();
       return true;
     }
+    if (ctrl && !alt && key == LogicalKeyboardKey.keyQ) {
+      // A message being written: Esc/Send first (the runner refuses Quit while it is open).
+      if (session == null) unawaited(AppWindow.quit());
+      return true;
+    }
     if (page != SidePage.none || session != null || mail.account == null) return false;
     // Mailboxes and accounts by number (also from the search field).
     final digit = _digit(key);

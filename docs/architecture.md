@@ -214,7 +214,9 @@ Watch's `bar/` crate.
   on by default): the close button hides the window like Esc; the backend keeps checking, so the
   icon shows new mail. The tray (KDE, Hyprland) and the COSMIC applet start `maprisma-mail
   --hidden` once when they start (at login) if Mail is not running, the setting is on and an
-  account exists. The tray's menu then has Quit Maprisma Mail (`--quit`; refused while mail waits
-  in the outbox: the window comes up instead).
+  account exists (accounts.json lists one that is not pending). Ctrl+Q in the window and, on KDE and
+  Hyprland, Quit Maprisma Mail in the tray's menu (`--quit`) end it: only once Dart is ready (the
+  outbox of every account is read before that), and not while mail waits in the outbox or a message
+  is being written (the window comes up instead). `--hidden` with other words shows the window.
 - **Texts:** the bar's own (tooltip, menu) are in translations/*.json, built into the binaries
   (bar/src/i18n.rs); tools/i18n-keys reads bar/src too. Language from Mail's settings.json.

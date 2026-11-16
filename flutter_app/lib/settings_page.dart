@@ -143,7 +143,7 @@ class MailSettingsPage extends StatelessWidget {
                   SettingsToggle(
                     key: const ValueKey('settings-keep-running'),
                     title: tr('Keep checking for mail when the window is closed'),
-                    description: tr('Closing the window only hides it, and Maprisma Mail starts hidden when you log in, so the bar icon shows new mail. Quit Maprisma Mail in the bar icon\'s menu ends it.'),
+                    description: tr('Closing the window only hides it, and Maprisma Mail starts hidden when you log in, so the bar icon shows new mail. Ctrl+Q ends it (on KDE and Hyprland also Quit Maprisma Mail in the bar icon\'s menu).'),
                     value: settings['keep_running'] != false,
                     onChanged: (v) => onSetting('keep_running', v),
                   ),

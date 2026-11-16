@@ -55,7 +55,7 @@
   "Clear the search": "Wyczyść wyszukiwanie",
   "Clear the selection": "Wyczyść zaznaczenie",
   "Close": "Zamknij",
-  "Closing the window only hides it, and Maprisma Mail starts hidden when you log in, so the bar icon shows new mail. Quit Maprisma Mail in the bar icon's menu ends it.": "Zamknięcie okna tylko je ukrywa, a Maprisma Mail uruchamia się ukryta po zalogowaniu, więc ikona na pasku pokazuje nową pocztę. „Zakończ Maprisma Mail” w menu ikony kończy program.",
+  "Closing the window only hides it, and Maprisma Mail starts hidden when you log in, so the bar icon shows new mail. Ctrl+Q ends it (on KDE and Hyprland also Quit Maprisma Mail in the bar icon's menu).": "Zamknięcie okna tylko je ukrywa, a Maprisma Mail uruchamia się ukryta po zalogowaniu, więc ikona na pasku pokazuje nową pocztę. Ctrl+Q kończy program (w KDE i Hyprland także „Zakończ Maprisma Mail” w menu ikony).",
   "Code copied": "Kod skopiowany",
   "Compose": "Napisz",
   "Conversation · {0} messages": "Wątek · wiadomości: {0}",

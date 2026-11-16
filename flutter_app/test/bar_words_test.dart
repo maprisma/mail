@@ -72,6 +72,22 @@ void main() {
     expect(w.services.settings.read()['keep_running'], isFalse);
   });
 
+  testWidgets('Ctrl+Q asks the runner to quit; not while a message is being written', (tester) async {
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('maprisma-mail/window'), (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('maprisma-mail/window'), null));
+    await openWindow(tester);
+    await key(tester, LogicalKeyboardKey.keyQ, ctrl: true);
+    expect(calls.where((c) => c == 'quit'), hasLength(1));
+    await key(tester, LogicalKeyboardKey.keyC, character: 'c');
+    expect(home(tester).session, isNotNull);
+    await key(tester, LogicalKeyboardKey.keyQ, ctrl: true);
+    expect(calls.where((c) => c == 'quit'), hasLength(1), reason: 'the message being written stays');
+  });
+
   testWidgets('a first start with --compose opens a new message once the accounts are there', (tester) async {
     await openWindow(tester, words: const ['--compose']);
     await settle(tester);

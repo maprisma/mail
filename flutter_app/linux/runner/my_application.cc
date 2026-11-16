@@ -137,6 +137,10 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     MyApplication* self = MY_APPLICATION(user_data);
     if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) self->busy = fl_value_get_bool(args);
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (g_strcmp0(name, "quit") == 0) {
+    // Ctrl+Q: as Quit Maprisma Mail in the bar icon's menu.
+    g_action_group_activate_action(G_ACTION_GROUP(user_data), "quit", nullptr);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (g_strcmp0(name, "keep") == 0) {
     MyApplication* self = MY_APPLICATION(user_data);
     if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) self->keep = fl_value_get_bool(args);
@@ -198,7 +202,6 @@ static gboolean ready_fallback_cb(gpointer user_data) {
 static void first_frame_cb(MyApplication* self, FlView* view) {
   // Started hidden (--hidden): the window stays hidden until --toggle, a word or a start shows it.
   if (!self->start_hidden) gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
-  if (!self->ready) g_timeout_add_seconds(20, ready_fallback_cb, self);
 }
 
 // Implements GApplication::activate.
@@ -244,6 +247,9 @@ static void my_application_activate(GApplication* application) {
 
   g_signal_connect_swapped(view, "first-frame", G_CALLBACK(first_frame_cb),
                            self);
+  // The waiting commands run 20 s after the window was made even if Dart never says "ready"
+  // (counted from here, not from the first frame: a hidden start may draw none).
+  if (!self->ready) g_timeout_add_seconds(20, ready_fallback_cb, self);
   gtk_widget_realize(GTK_WIDGET(view));
 
   fl_register_plugins(FL_PLUGIN_REGISTRY(view));
@@ -313,7 +319,8 @@ static gboolean my_application_local_command_line(GApplication* application,
     *exit_status = 0;
     return TRUE;
   }
-  self->start_hidden = hidden;
+  // --hidden only alone: a toggle or words (--compose, a mailto: link) want the window.
+  self->start_hidden = hidden && !toggle && g_strv_length(self->dart_entrypoint_arguments) == 0;
   g_application_activate(application);
   *exit_status = 0;
 
@@ -330,8 +337,10 @@ static gboolean wait_until_ready(MyApplication* self, const gchar* action, GVari
 
 // --quit (Quit Maprisma Mail in the bar icon's menu): the app ends, and with it the backend. Not
 // while mail waits in the outbox or a message is being written: the window comes up instead.
+// It waits until Dart is ready: only then is the outbox known (Dart reads it before "ready").
 static void quit_activated(GSimpleAction* action, GVariant* parameter, gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
+  if (wait_until_ready(self, "quit", nullptr)) return;
   if (self->busy || self->guard) {
     self->start_hidden = FALSE;
     g_application_activate(G_APPLICATION(self));
