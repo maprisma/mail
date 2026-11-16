@@ -1,0 +1,183 @@
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_mail/composer.dart';
+
+import 'helpers.dart';
+
+/// The row actions omamail has (MessageRow, MessageMenu): Ctrl/Shift+click selection, hover
+/// buttons, middle click, the right-click menu, plus the bulk bar of the checked rows.
+void main() {
+  Finder row(String id) => find.byKey(ValueKey('row-$id'));
+
+  Future<void> click(WidgetTester tester, Finder target, {bool ctrl = false, bool shift = false}) async {
+    if (ctrl) await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    if (shift) await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.tap(target);
+    if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    if (ctrl) await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await settle(tester);
+  }
+
+  Future<void> rightClick(WidgetTester tester, Finder target) async {
+    await tester.tap(target, buttons: kSecondaryMouseButton);
+    await settle(tester);
+  }
+
+  testWidgets('Ctrl+click checks one row, Shift+click a range; the bulk bar acts on them', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    final ids = [for (final m in mail.messages) m.id];
+    await click(tester, row(ids[0]), ctrl: true);
+    expect(mail.checked, {ids[0]});
+    expect(mail.reader, isNull, reason: 'a Ctrl+click never opens');
+    expect(find.byKey(const ValueKey('bulk-bar')), findsOneWidget);
+    await click(tester, row(ids[2]), shift: true);
+    expect(mail.checked, {ids[0], ids[1], ids[2]});
+    expect(find.text('3 selected'), findsWidgets);
+    // Shift+click on a checked row clears the range.
+    await click(tester, row(ids[1]), shift: true);
+    expect(mail.checked, {ids[0]});
+    await click(tester, row(ids[1]), shift: true);
+    expect(mail.checked, {ids[0], ids[1]});
+    await tester.tap(find.byKey(const ValueKey('bulk-trash')));
+    await settle(tester);
+    expect(mail.messages.map((m) => m.id), isNot(contains(ids[0])));
+    expect(mail.messages.map((m) => m.id), isNot(contains(ids[1])));
+    expect(find.text('2 messages moved to the trash'), findsOneWidget);
+    expect(find.byKey(const ValueKey('bulk-bar')), findsNothing);
+    // The tick box of the bar takes all, then none; ✕ clears.
+    await click(tester, row(mail.messages.first.id), ctrl: true);
+    await tester.tap(find.byKey(const ValueKey('bulk-all')));
+    await settle(tester);
+    expect(mail.checked, hasLength(mail.messages.length));
+    await tester.tap(find.byKey(const ValueKey('bulk-clear')));
+    await settle(tester);
+    expect(mail.checked, isEmpty);
+  });
+
+  testWidgets('right click on an unchecked row: its own menu, acting on that row alone', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    final ids = [for (final m in mail.messages) m.id];
+    await click(tester, row(ids[0]), ctrl: true);
+    await rightClick(tester, row(ids[2]));
+    expect(find.byKey(const ValueKey('menu-reply')), findsOneWidget);
+    expect(find.byKey(const ValueKey('menu-forward')), findsOneWidget);
+    expect(find.byKey(const ValueKey('menu-count')), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('menu-archive')));
+    await settle(tester);
+    expect(mail.messages.map((m) => m.id), isNot(contains(ids[2])));
+    expect(mail.messages.map((m) => m.id), contains(ids[0]));
+    expect(mail.checked, {ids[0]}, reason: 'the other ticks stay');
+  });
+
+  testWidgets('right click on a checked row: the menu of the selection', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    final ids = [for (final m in mail.messages) m.id];
+    await click(tester, row(ids[0]), ctrl: true);
+    await click(tester, row(ids[1]), ctrl: true);
+    await rightClick(tester, row(ids[1]));
+    expect(find.byKey(const ValueKey('menu-count')), findsOneWidget);
+    expect(find.byKey(const ValueKey('menu-reply')), findsNothing);
+    final star = find.byKey(const ValueKey('menu-star'));
+    expect(star, findsOneWidget);
+    await tester.tap(star);
+    await settle(tester);
+    expect(mail.messages.where((m) => ids.take(2).contains(m.id)).every((m) => m.starred), isTrue);
+    expect(mail.messages.where((m) => m.id == ids[3]).single.starred, isFalse, reason: 'unchecked rows stay as they were');
+  });
+
+  testWidgets('menu Reply opens that message and the composer', (tester) async {
+    final w = await openWindow(tester);
+    final ids = [for (final m in w.mail.messages) m.id];
+    await rightClick(tester, row(ids[1]));
+    await tester.tap(find.byKey(const ValueKey('menu-reply')));
+    await settle(tester);
+    expect(w.mail.reader?.id, ids[1]);
+    expect(find.byType(Composer), findsOneWidget);
+  });
+
+  testWidgets('hover shows archive and trash; a middle click archives', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    final ids = [for (final m in mail.messages) m.id];
+    expect(find.byKey(const ValueKey('row-archive')), findsNothing);
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(row(ids[0])));
+    addTearDown(mouse.removePointer);
+    await tester.pump();
+    expect(find.descendant(of: row(ids[0]), matching: find.byKey(const ValueKey('row-archive'))), findsOneWidget);
+    expect(find.descendant(of: row(ids[0]), matching: find.byType(Checkbox)), findsOneWidget, reason: 'the tick box shows on hover');
+    await tester.tap(find.descendant(of: row(ids[0]), matching: find.byKey(const ValueKey('row-trash'))));
+    await settle(tester);
+    expect(mail.messages.map((m) => m.id), isNot(contains(ids[0])));
+    await tester.tap(row(ids[1]), buttons: kMiddleMouseButton);
+    await settle(tester);
+    expect(mail.messages.map((m) => m.id), isNot(contains(ids[1])));
+    expect(w.fake.folders['imap:me@example.org']!['archive'], hasLength(1));
+  });
+
+  testWidgets('Shift+F10 and the Menu key open the cursor row\'s menu; Esc closes it', (tester) async {
+    await openWindow(tester);
+    await key(tester, LogicalKeyboardKey.f10, shift: true);
+    expect(find.byKey(const ValueKey('menu-open')), findsOneWidget);
+    await key(tester, LogicalKeyboardKey.escape);
+    expect(find.byKey(const ValueKey('menu-open')), findsNothing);
+    await key(tester, LogicalKeyboardKey.contextMenu);
+    expect(find.byKey(const ValueKey('menu-open')), findsOneWidget);
+  });
+
+  testWidgets('Shift on a row\'s tick box checks the range too', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    final ids = [for (final m in mail.messages) m.id];
+    await click(tester, row(ids[0]), ctrl: true);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.tap(find.descendant(of: row(ids[2]), matching: find.byType(Checkbox)));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await settle(tester);
+    expect(mail.checked, {ids[0], ids[1], ids[2]});
+  });
+
+  testWidgets('a middle press dragged away archives nothing; a full middle click does', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    final ids = [for (final m in mail.messages) m.id];
+    final g = await tester.startGesture(tester.getCenter(row(ids[0])), kind: PointerDeviceKind.mouse, buttons: kMiddleMouseButton);
+    await g.moveBy(const Offset(0, 200));
+    await g.up();
+    await settle(tester);
+    expect(mail.messages.map((m) => m.id), contains(ids[0]));
+    await tester.tap(row(ids[0]), buttons: kMiddleMouseButton);
+    await settle(tester);
+    expect(mail.messages.map((m) => m.id), isNot(contains(ids[0])));
+  });
+
+  testWidgets('Move to…: a new view (here a search) while the picker is open moves nothing', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    final ids = [for (final m in mail.messages) m.id];
+    await rightClick(tester, row(ids[1]));
+    await tester.tap(find.byKey(const ValueKey('menu-move')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('move-dialog')), findsOneWidget);
+    await tester.runAsync(() => mail.search('parcel'));
+    await settle(tester);
+    expect(mail.canMove, isTrue, reason: 'still an IMAP inbox: only the view check stops it');
+    await tester.tap(find.byKey(const ValueKey('move-Projects')));
+    await settle(tester);
+    expect(w.fake.folders['imap:me@example.org']!['Projects'], isNull);
+    // Back in the same view, the move goes through.
+    await tester.runAsync(() => mail.search(''));
+    await settle(tester);
+    await rightClick(tester, row(ids[1]));
+    await tester.tap(find.byKey(const ValueKey('menu-move')));
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('move-Projects')));
+    await settle(tester);
+    expect(w.fake.folders['imap:me@example.org']!['Projects']!.single.id, ids[1]);
+  });
+}
