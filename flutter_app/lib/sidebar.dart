@@ -44,10 +44,18 @@ class MailSidebar extends StatelessWidget {
   Widget _drop(String mailbox, Widget Function(bool over) entry) {
     final op = dropAction(mailbox);
     if (op == null) return entry(false);
+    // Only the dragged messages still in the list: one archived or trashed meanwhile (a key during
+    // the drag) is not sent again.
+    List<String> present(MailDrag d) {
+      final listed = {for (final m in mail.messages) m.id};
+      return [for (final id in d.ids) if (listed.contains(id)) id];
+    }
+
     return DragTarget<MailDrag>(
-      onWillAcceptWithDetails: (d) => d.data.view == mail.view && d.data.ids.isNotEmpty && mail.canDo(op) && mailbox != mail.mailbox,
+      onWillAcceptWithDetails: (d) => d.data.view == mail.view && present(d.data).isNotEmpty && mail.canDo(op) && mailbox != mail.mailbox,
       onAcceptWithDetails: (d) {
-        if (d.data.view == mail.view) mail.act(op, ids: d.data.ids);
+        final ids = present(d.data);
+        if (d.data.view == mail.view && ids.isNotEmpty) mail.act(op, ids: ids);
       },
       builder: (context, candidates, _) => entry(candidates.isNotEmpty),
     );

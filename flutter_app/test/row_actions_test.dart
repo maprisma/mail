@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_mail/composer.dart';
+import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 
 import 'helpers.dart';
 
@@ -222,5 +223,35 @@ void main() {
       await tester.pump();
     });
     expect(w.fake.folders['imap:me@example.org']!['trash'] ?? const [], isEmpty);
+  });
+
+  testWidgets('a press on the tick box or a row button never drags; messages gone meanwhile are not sent again', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    final ids = [for (final m in mail.messages) m.id];
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    final star = find.descendant(of: row(ids[1]), matching: find.byKey(const ValueKey('row-star')));
+    await mouse.addPointer(location: tester.getCenter(row(ids[1])));
+    addTearDown(mouse.removePointer);
+    await tester.pump();
+    await mouse.moveTo(tester.getCenter(star));
+    await tester.pump();
+    await mouse.down(tester.getCenter(star));
+    await mouse.moveTo(tester.getCenter(find.byKey(const ValueKey('mailbox-trash'))));
+    await tester.pump();
+    expect(find.byKey(const ValueKey('drag-chip')), findsNothing);
+    await mouse.up();
+    await settle(tester);
+    expect(mail.messages.map((m) => m.id), contains(ids[1]));
+    // Drag two checked rows; one is trashed by key midway; the drop archives only the other.
+    await click(tester, row(ids[2]), ctrl: true);
+    await click(tester, row(ids[3]), ctrl: true);
+    await drag(tester, row(ids[3]), find.byKey(const ValueKey('mailbox-archive')), midway: () async {
+      await tester.runAsync(() => mail.act(MailOperation.trash, ids: [ids[2]]));
+      await tester.pump();
+    });
+    final archive = w.fake.folders['imap:me@example.org']!['archive']!.map((m) => m.id).toList();
+    expect(archive, [ids[3]]);
+    expect(w.fake.folders['imap:me@example.org']!['trash']!.map((m) => m.id), [ids[2]]);
   });
 }

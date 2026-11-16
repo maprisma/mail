@@ -262,6 +262,17 @@ class MessageRow extends StatefulWidget {
 class _MessageRowState extends State<MessageRow> {
   bool hot = false;
 
+  /// The pointer is over the tick box or a row button: a press there is that control's, never a
+  /// drag of the row (a mouse hovers before it presses).
+  bool overControl = false;
+
+  /// [child] as a control: no row drag starts on it.
+  Widget _control(Widget child) => MouseRegion(
+        onEnter: (_) => setState(() => overControl = true),
+        onExit: (_) => setState(() => overControl = false),
+        child: child,
+      );
+
   void _tap() {
     final keys = HardwareKeyboard.instance;
     if (keys.isShiftPressed && widget.onRange != null) {
@@ -305,7 +316,7 @@ class _MessageRowState extends State<MessageRow> {
                   child: checking
                       ? Padding(
                           padding: const EdgeInsets.only(top: 2),
-                          child: SizedBox(height: 18, width: 18, child: Checkbox(value: checked, onChanged: (_) => HardwareKeyboard.instance.isShiftPressed && widget.onRange != null ? widget.onRange!() : onCheck(), visualDensity: VisualDensity.compact, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap)),
+                          child: _control(SizedBox(height: 18, width: 18, child: Checkbox(value: checked, onChanged: (_) => HardwareKeyboard.instance.isShiftPressed && widget.onRange != null ? widget.onRange!() : onCheck(), visualDensity: VisualDensity.compact, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap))),
                         )
                       : Padding(
                           padding: const EdgeInsets.only(top: 6, left: 4),
@@ -334,17 +345,17 @@ class _MessageRowState extends State<MessageRow> {
                                 style: text.bodyMedium?.copyWith(fontWeight: unread ? FontWeight.w600 : FontWeight.w400), maxLines: 1, overflow: TextOverflow.ellipsis),
                           ),
                           if (hot && !widget.checking && widget.canArchive && widget.onArchive != null)
-                            _RowButton(key: const ValueKey('row-archive'), icon: Icons.archive_outlined, tip: '${tr('Archive')} · e', onTap: widget.onArchive!),
+                            _control(_RowButton(key: const ValueKey('row-archive'), icon: Icons.archive_outlined, tip: '${tr('Archive')} · e', onTap: widget.onArchive!)),
                           if (hot && !widget.checking && widget.canTrash && widget.onTrash != null)
-                            _RowButton(key: const ValueKey('row-trash'), icon: Icons.delete_outline, tip: '${tr('Move to the trash')} · d', onTap: widget.onTrash!),
+                            _control(_RowButton(key: const ValueKey('row-trash'), icon: Icons.delete_outline, tip: '${tr('Move to the trash')} · d', onTap: widget.onTrash!)),
                           if (widget.canStar && (hot || summary.starred || !widget.checking))
-                            _RowButton(
+                            _control(_RowButton(
                               key: const ValueKey('row-star'),
                               icon: summary.starred ? Icons.star : Icons.star_border,
                               tip: '${summary.starred ? tr('Unstar') : tr('Star')} · s',
                               color: summary.starred ? markColors(context).fresh : null,
                               onTap: onStar,
-                            ),
+                            )),
                         ],
                       ),
                       Text(summary.snippet, style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant), maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -362,6 +373,7 @@ class _MessageRowState extends State<MessageRow> {
         ? row
         : Draggable<MailDrag>(
             data: drag,
+            maxSimultaneousDrags: overControl ? 0 : 1,
             dragAnchorStrategy: pointerDragAnchorStrategy,
             feedback: _DragChip(count: drag.ids.length, subject: summary.subject),
             childWhenDragging: Opacity(opacity: .45, child: row),
@@ -369,7 +381,10 @@ class _MessageRowState extends State<MessageRow> {
           );
     return MouseRegion(
       onEnter: (_) => setState(() => hot = true),
-      onExit: (_) => setState(() => hot = false),
+      onExit: (_) => setState(() {
+        hot = false;
+        overControl = false;
+      }),
       // A middle click archives (omamail): on a finished click only, never on a press that is
       // dragged away or cancelled.
       child: GestureDetector(
