@@ -102,6 +102,7 @@ static FlValue* window_geometry(GtkWindow* window) {
 }
 
 static void run_pending(MyApplication* self);
+static void request_quit(MyApplication* self);
 
 static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
                            gpointer user_data) {
@@ -136,6 +137,10 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
   } else if (g_strcmp0(name, "busy") == 0) {
     MyApplication* self = MY_APPLICATION(user_data);
     if (args != nullptr && fl_value_get_type(args) == FL_VALUE_TYPE_BOOL) self->busy = fl_value_get_bool(args);
+    response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
+  } else if (g_strcmp0(name, "quit-now") == 0) {
+    // Dart has sent what waited for Undo: end.
+    g_application_quit(G_APPLICATION(user_data));
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (g_strcmp0(name, "quit") == 0) {
     // Ctrl+Q: as Quit Maprisma Mail in the bar icon's menu.
@@ -177,7 +182,8 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
 
 // The close button: while a message is being written Dart decides (it asks before dropping an
 // edited draft); while mail waits to be sent the window only hides (the backend sends it);
-// otherwise the app ends, and with it the backend (its stdin closes).
+// otherwise the app ends (after Dart sent the actions waiting for Undo), and with it the backend
+// (its stdin closes).
 static gboolean delete_event_cb(GtkWidget* widget, GdkEvent* event, gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
   if (self->guard && self->window_channel != nullptr) {
@@ -190,7 +196,10 @@ static gboolean delete_event_cb(GtkWidget* widget, GdkEvent* event, gpointer use
     gtk_widget_hide(widget);
     return TRUE;
   }
-  return FALSE;
+  // The app ends: Dart first sends the actions that wait for Undo.
+  gtk_widget_hide(widget);
+  request_quit(self);
+  return TRUE;
 }
 
 static gboolean ready_fallback_cb(gpointer user_data) {
@@ -346,7 +355,23 @@ static void quit_activated(GSimpleAction* action, GVariant* parameter, gpointer 
     g_application_activate(G_APPLICATION(self));
     return;
   }
-  g_application_quit(G_APPLICATION(self));
+  request_quit(self);
+}
+
+static gboolean force_quit_cb(gpointer user_data) {
+  g_application_quit(G_APPLICATION(user_data));
+  return G_SOURCE_REMOVE;
+}
+
+// Asks Dart to send what waits for Undo ("quit-request"); Dart answers "quit-now". A Dart that
+// does not answer within 6 s does not keep the app alive.
+static void request_quit(MyApplication* self) {
+  if (self->window_channel == nullptr || !self->ready) {
+    g_application_quit(G_APPLICATION(self));
+    return;
+  }
+  fl_method_channel_invoke_method(self->window_channel, "quit-request", nullptr, nullptr, nullptr, nullptr);
+  g_timeout_add_seconds(6, force_quit_cb, self);
 }
 
 // --toggle (the bar icon, the applet, Maprisma Shell): a shown window hides, in front or not (a

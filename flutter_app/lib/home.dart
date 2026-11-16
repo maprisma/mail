@@ -110,8 +110,10 @@ class MailHomeState extends State<MailHome> {
       messenger?.showSnackBar(SnackBar(
         key: ValueKey('notice-${n.code}'),
         content: Text(noticeText(n)),
-        duration: Duration(seconds: n.code == 'send_queued' ? (mail.undoSeconds.clamp(2, 60)) : 4),
-        action: n.code == 'send_queued' ? SnackBarAction(label: tr('Undo'), onPressed: undoSend) : null,
+        duration: n.code == 'send_queued' ? Duration(seconds: mail.undoSeconds.clamp(2, 60)) : (n.undo ? mail.actionDelay : const Duration(seconds: 4)),
+        action: n.code == 'send_queued'
+            ? SnackBarAction(label: tr('Undo'), onPressed: undoSend)
+            : (n.undo ? SnackBarAction(key: const ValueKey('undo-action'), label: '${tr('Undo')} (z)', onPressed: () => mail.undoLast()) : null),
       ));
     }
   }
@@ -534,6 +536,8 @@ class MailHomeState extends State<MailHome> {
       unawaited(reply(DraftKind.forward));
     } else if (key == LogicalKeyboardKey.keyC) {
       unawaited(compose());
+    } else if (key == LogicalKeyboardKey.keyZ) {
+      mail.undoLast();
     } else {
       return false;
     }

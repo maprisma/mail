@@ -207,6 +207,86 @@ void main() {
     expect(firstOutbox, lessThan(fake.calls.indexOf('mail.watch')), reason: 'before the watches, i.e. before started');
   });
 
+  group('Undo (archive, trash, spam, move wait actionDelay for the server)', () {
+    const delay = Duration(milliseconds: 150);
+    List<String> folder(FakeMailBackend f, String box) => [for (final m in f.folders['imap:me@example.org']![box] ?? const []) m.id];
+
+    test('Undo in time: nothing reaches the server, the rows come back in place', () async {
+      final (c, fake) = await started();
+      c.actionDelay = delay;
+      final ids = [for (final m in c.messages) m.id];
+      c.checked.addAll([ids[1], ids[3]]);
+      expect(await c.act(MailOperation.trash), isTrue);
+      expect(c.messages.map((m) => m.id), [ids[0], ids[2], ids[4]]);
+      expect(c.notice!.code, 'done_trash');
+      expect(c.notice!.undo, isTrue);
+      expect(c.hasPending, isTrue);
+      expect(c.undoLast(), isTrue);
+      expect(c.messages.map((m) => m.id), ids);
+      expect(c.notice!.code, 'undone');
+      await Future<void>.delayed(delay * 2);
+      expect(folder(fake, 'trash'), isEmpty);
+      expect(fake.calls, isNot(contains('mail.act')));
+      expect(c.undoLast(), isFalse);
+      expect(c.notice!.code, 'undo_none');
+    });
+
+    test('without Undo it reaches the server after the delay; a reload meanwhile keeps the rows hidden', () async {
+      final (c, fake) = await started();
+      c.actionDelay = delay;
+      final ids = [for (final m in c.messages) m.id];
+      await c.act(MailOperation.archive, ids: [ids[0]]);
+      await c.load(quiet: true);
+      expect(c.messages.map((m) => m.id), isNot(contains(ids[0])), reason: 'still waiting: not shown again');
+      expect(folder(fake, 'archive'), isEmpty);
+      await Future<void>.delayed(delay * 2);
+      expect(folder(fake, 'archive'), [ids[0]]);
+      expect(c.hasPending, isFalse);
+    });
+
+    test('Undo puts rows back among rows that arrived meanwhile; only the last action is undone', () async {
+      final (c, fake) = await started();
+      c.actionDelay = const Duration(seconds: 30);
+      final ids = [for (final m in c.messages) m.id];
+      await c.act(MailOperation.archive, ids: [ids[1]]);
+      await c.act(MailOperation.trash, ids: [ids[3]]);
+      // a new message arrives and the list reloads
+      fake.folders['imap:me@example.org']!['inbox']!.insert(0, FakeMessage(id: '9:INBOX', subject: 'New', fromName: 'N', fromEmail: 'n@example.org', body: 'x', minutesAgo: 0));
+      await c.load(quiet: true);
+      expect(c.messages.first.id, '9:INBOX');
+      c.undoLast();
+      expect(c.messages.map((m) => m.id), ['9:INBOX', ids[0], ids[2], ids[3], ids[4]]);
+      await c.flushPending();
+      expect(folder(fake, 'archive'), [ids[1]], reason: 'the earlier action was not undone and goes now');
+      expect(folder(fake, 'trash'), isEmpty);
+      c.dispose();
+    });
+
+    test('flushPending sends every waiting action now (quitting)', () async {
+      final (c, fake) = await started();
+      c.actionDelay = const Duration(seconds: 30);
+      final ids = [for (final m in c.messages) m.id];
+      await c.act(MailOperation.archive, ids: [ids[0]]);
+      await c.act(MailOperation.trash, ids: [ids[1]]);
+      await c.flushPending();
+      expect(folder(fake, 'archive'), [ids[0]]);
+      expect(folder(fake, 'trash'), [ids[1]]);
+      expect(c.hasPending, isFalse);
+    });
+
+    test('a failure after the delay puts the rows back and says so', () async {
+      final (c, fake) = await started();
+      c.actionDelay = delay;
+      fake.failing['mail.act'] = 'mail_action_failed';
+      final ids = [for (final m in c.messages) m.id];
+      await c.act(MailOperation.trash, ids: [ids[2]]);
+      expect(c.messages.map((m) => m.id), isNot(contains(ids[2])));
+      await Future<void>.delayed(delay * 2);
+      expect(c.messages.map((m) => m.id), contains(ids[2]));
+      expect(c.notice!.code, 'action_failed');
+    });
+  });
+
   test('Ctrl+A checks all, again none; actions take the checked rows', () async {
     final (c, _) = await started();
     c.checkAll();

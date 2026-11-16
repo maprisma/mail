@@ -254,4 +254,30 @@ void main() {
     expect(archive, [ids[3]]);
     expect(w.fake.folders['imap:me@example.org']!['trash']!.map((m) => m.id), [ids[2]]);
   });
+
+  testWidgets('Undo: the snackbar\'s button or z brings messages back; nothing reaches the server', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    mail.actionDelay = const Duration(seconds: 5);
+    final ids = [for (final m in mail.messages) m.id];
+    await key(tester, LogicalKeyboardKey.keyD, character: 'd');
+    expect(mail.messages.map((m) => m.id), isNot(contains(ids[0])));
+    expect(find.text('Moved to the trash'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('undo-action')));
+    await settle(tester);
+    expect(mail.messages.map((m) => m.id), ids);
+    expect(find.text('Undone'), findsOneWidget);
+    // drag two onto Archive, then z
+    await click(tester, row(ids[1]), ctrl: true);
+    await click(tester, row(ids[2]), ctrl: true);
+    await drag(tester, row(ids[2]), find.byKey(const ValueKey('mailbox-archive')));
+    expect(mail.messages, hasLength(3));
+    await key(tester, LogicalKeyboardKey.keyZ, character: 'z');
+    expect(mail.messages.map((m) => m.id), ids);
+    expect(find.text('Undone: 2 messages are back'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 6));
+    await settle(tester);
+    expect(w.fake.folders['imap:me@example.org']!['trash'] ?? const [], isEmpty);
+    expect(w.fake.folders['imap:me@example.org']!['archive'] ?? const [], isEmpty);
+  });
 }

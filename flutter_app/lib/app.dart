@@ -104,7 +104,10 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
     _pendingWords = List.of(widget.words);
-    AppWindow.listen(onOpen: openWords, onCheck: () => openWords(const ['--check']), onCloseRequest: () async {
+    AppWindow.listen(onOpen: openWords, onCheck: () => openWords(const ['--check']), onQuitRequest: () async {
+      await _windowSize.flush();
+      await widget.services.mail.flushPending().timeout(const Duration(seconds: 4), onTimeout: () {});
+    }, onCloseRequest: () async {
       // a resize right before closing is saved first (the process may end)
       await _windowSize.flush();
       final h = home.currentState;

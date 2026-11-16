@@ -1,5 +1,6 @@
 // The bar icon's words (`--compose`, `--check`, `--page settings`; the runner hands a second
 // start's to Dart) and the state file the bar reads (unread count, accounts' state).
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -86,6 +87,26 @@ void main() {
     expect(home(tester).session, isNotNull);
     await key(tester, LogicalKeyboardKey.keyQ, ctrl: true);
     expect(calls.where((c) => c == 'quit'), hasLength(1), reason: 'the message being written stays');
+  });
+
+  testWidgets('quitting: the runner\'s quit-request sends what waits for Undo, then quit-now', (tester) async {
+    final calls = <String>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('maprisma-mail/window'), (call) async {
+      calls.add(call.method);
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('maprisma-mail/window'), null));
+    final w = await openWindow(tester);
+    w.mail.actionDelay = const Duration(seconds: 30);
+    final first = w.mail.messages.first.id;
+    await key(tester, LogicalKeyboardKey.keyE, character: 'e');
+    expect(w.fake.folders['imap:me@example.org']!['archive'] ?? const [], isEmpty, reason: 'waiting for Undo');
+    // not awaited: the handler waits for the fake backend, which settle() lets answer
+    unawaited(tester.binding.defaultBinaryMessenger.handlePlatformMessage('maprisma-mail/window', const StandardMethodCodec().encodeMethodCall(const MethodCall('quit-request')), (_) {}));
+    await settle(tester);
+    await settle(tester);
+    expect(w.fake.folders['imap:me@example.org']!['archive']!.map((m) => m.id), [first]);
+    expect(calls.last, 'quit-now');
   });
 
   testWidgets('a first start with --compose opens a new message once the accounts are there', (tester) async {

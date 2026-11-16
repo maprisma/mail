@@ -220,3 +220,16 @@ Watch's `bar/` crate.
   is being written (the window comes up instead). `--hidden` with other words shows the window.
 - **Texts:** the bar's own (tooltip, menu) are in translations/*.json, built into the binaries
   (bar/src/i18n.rs); tools/i18n-keys reads bar/src too. Language from Mail's settings.json.
+
+## Undo for archive, trash, spam and move (0.8.0)
+
+The action waits `actionDelay` (5 s) in the controller before `mail.act` / `imap.move` is called;
+the rows leave the list at once, the snackbar offers Undo (also `z`). Undo cancels the waiting
+call and puts the rows back into the list as it is now. Chosen over reversing the action: an
+IMAP move gives the message a new UID (mail.act returns only the old ids), and a reversed Gmail or
+JMAP archive of a conversation would also put its sent messages into the inbox (JMAP untrash always
+lands in the inbox). Reloads meanwhile hide the waiting ids. Quitting (Ctrl+Q, the tray's Quit, the
+close button without Keep checking) goes through Dart: the runner sends "quit-request", Dart sends
+what waits (`flushPending`, at most 4 s) and answers "quit-now"; the runner quits anyway after 6 s.
+A crash or kill loses only what waited: those messages stay where they were.
+
