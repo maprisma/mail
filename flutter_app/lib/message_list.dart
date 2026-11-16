@@ -1,4 +1,6 @@
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 
 import 'app_look.dart';
@@ -9,10 +11,17 @@ import 'theme.dart';
 /// the cursor's row on the selection colour, checked rows with a tick. Loading, empty and error
 /// states say what is going on (never a blank area).
 class MessageList extends StatefulWidget {
-  const MessageList({super.key, required this.mail, required this.onOpen, required this.onRetry});
+  const MessageList({super.key, required this.mail, required this.onOpen, required this.onRetry, this.onMenu, this.onMove});
   final MailController mail;
   final ValueChanged<int> onOpen;
   final VoidCallback onRetry;
+
+  /// Right-click, the ⋮ of the bulk bar, the Menu key: the actions for [id]'s row (the
+  /// selection when that row is checked; null: the selection) at a global [position].
+  final void Function(String? id, Offset position)? onMenu;
+
+  /// The bulk bar's Move: the folder picker for [ids].
+  final void Function(List<String> ids)? onMove;
 
   static const rowHeight = 76.0;
 
@@ -22,12 +31,52 @@ class MessageList extends StatefulWidget {
 
 class MessageListState extends State<MessageList> {
   final scroll = ScrollController();
+  final _listKey = GlobalKey();
   int _shownCursor = -1;
+
+  /// Ctrl held: every row shows its tick box (omamail's ctrlHeld), so a Ctrl+click aims at one.
+  bool ctrlHeld = false;
+
+  @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_keys);
+  }
 
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_keys);
     scroll.dispose();
     super.dispose();
+  }
+
+  bool _keys(KeyEvent event) {
+    final held = HardwareKeyboard.instance.isControlPressed;
+    if (held != ctrlHeld && mounted) setState(() => ctrlHeld = held);
+    return false;
+  }
+
+  /// Where a menu for [id]'s row opens from the keyboard (Menu key, Shift+F10): below its
+  /// sender line, in global coordinates; null when the row is not on screen.
+  Offset? rowAnchor(String id) {
+    final i = widget.mail.messages.indexWhere((m) => m.id == id);
+    final box = _listKey.currentContext?.findRenderObject() as RenderBox?;
+    if (i < 0 || box == null || !scroll.hasClients) return null;
+    final y = i * MessageList.rowHeight - scroll.offset + MessageList.rowHeight / 2;
+    if (y < 0 || y > box.size.height) return null;
+    return box.localToGlobal(Offset(AppSpace.xl, y));
+  }
+
+  /// A row's archive / trash / star / middle-click: the selection when the row is checked, that
+  /// row alone when not.
+  void _rowAct(int i, MailOperation op) {
+    final mail = widget.mail;
+    final id = mail.messages[i].id;
+    final ids = mail.rowTargets(id);
+    if (!ids.contains(mail.reader?.id)) mail.setCursor(i);
+    final run = op == MailOperation.star ? mail.starFor(ids) : op;
+    if (!mail.canDo(run)) return;
+    mail.act(run, ids: ids);
   }
 
   /// Keeps the cursor's row in view (j/k).
@@ -52,7 +101,7 @@ class MessageListState extends State<MessageList> {
     final scheme = Theme.of(context).colorScheme;
     WidgetsBinding.instance.addPostFrameCallback((_) => _follow());
     final title = mail.query.isNotEmpty ? trf('Search: {0}', [mail.query]) : mailboxName(mail.mailbox);
-    final header = Padding(
+    final header = mail.checked.isNotEmpty ? _bulkBar(context) : Padding(
       padding: const EdgeInsets.fromLTRB(AppSpace.lg, AppSpace.md, AppSpace.md, AppSpace.sm),
       child: Row(
         children: [
@@ -99,23 +148,72 @@ class MessageListState extends State<MessageList> {
             cursor: i == mail.cursor,
             open: mail.reader?.id == m.id,
             checked: mail.checked.contains(m.id),
-            checking: mail.checked.isNotEmpty,
+            checking: mail.checked.isNotEmpty || ctrlHeld,
             sent: mail.mailbox == 'sent' || mail.mailbox == 'drafts',
+            canArchive: mail.canDo(MailOperation.archive),
+            canTrash: mail.canDo(MailOperation.trash),
+            canStar: mail.canDo(MailOperation.star),
             onTap: () => widget.onOpen(i),
             onCheck: () => mail.toggleCheck(m.id),
-            onStar: () {
-              mail.setCursor(i);
-              mail.act(m.starred ? MailOperation.unstar : MailOperation.star, ids: [m.id]);
-            },
+            onRange: () => mail.checkRange(m.id),
+            onStar: () => _rowAct(i, MailOperation.star),
+            onArchive: () => _rowAct(i, MailOperation.archive),
+            onTrash: () => _rowAct(i, MailOperation.trash),
+            onMenu: widget.onMenu == null ? null : (at) => widget.onMenu!(m.id, at),
           );
         },
       );
+      body = KeyedSubtree(key: _listKey, child: body);
     }
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [header, Expanded(child: body)]);
   }
+
+  /// With rows checked the list header becomes the bulk bar (Gmail, Outlook): a tick box for all
+  /// or none, the count, the actions on every checked row, ⋮ for the full menu, ✕ to clear.
+  Widget _bulkBar(BuildContext context) {
+    final mail = widget.mail;
+    final text = Theme.of(context).textTheme;
+    final scheme = Theme.of(context).colorScheme;
+    final ids = mail.checked.toList();
+    final all = mail.checked.length == mail.messages.length;
+    final star = mail.starFor(ids);
+    final read = mail.readFor(ids);
+    Widget button(String key, IconData icon, String tip, VoidCallback onTap) =>
+        IconButton(key: ValueKey('bulk-$key'), tooltip: tip, iconSize: 18, style: IconButton.styleFrom(fixedSize: const Size(30, 32), minimumSize: const Size(30, 32), padding: EdgeInsets.zero, tapTargetSize: MaterialTapTargetSize.shrinkWrap), onPressed: onTap, icon: Icon(icon));
+    return Padding(
+      key: const ValueKey('bulk-bar'),
+      padding: const EdgeInsets.fromLTRB(AppSpace.sm, AppSpace.xs, AppSpace.xs, AppSpace.xs),
+      child: Row(
+        children: [
+          Tooltip(
+            message: '${tr('Select every message loaded, or none')} (Ctrl+A)',
+            child: Checkbox(key: const ValueKey('bulk-all'), tristate: true, value: all ? true : null, onChanged: (_) => mail.checkAll(), visualDensity: VisualDensity.compact, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap),
+          ),
+          Expanded(child: Text(trf('{0} selected', [mail.checked.length]), key: const ValueKey('bulk-count'), maxLines: 1, overflow: TextOverflow.ellipsis, style: text.titleSmall?.copyWith(color: scheme.primary))),
+          if (mail.canDo(MailOperation.archive)) button('archive', Icons.archive_outlined, '${tr('Archive')} (e)', () => mail.act(MailOperation.archive, ids: ids)),
+          if (mail.canDo(MailOperation.trash)) button('trash', Icons.delete_outline, '${tr('Move to the trash')} (d)', () => mail.act(MailOperation.trash, ids: ids)),
+          if (mail.canMove && widget.onMove != null) button('move', Icons.drive_file_move_outlined, '${tr('Move to…')} (v)', () => widget.onMove!(ids)),
+          button('read', read == MailOperation.read ? Icons.mark_email_read_outlined : Icons.mark_email_unread_outlined,
+              read == MailOperation.read ? '${tr('Mark as read')} (Shift+I)' : '${tr('Mark as unread')} (Shift+U)', () => mail.act(read, ids: ids)),
+          if (mail.canDo(MailOperation.star)) button('star', star == MailOperation.star ? Icons.star_border : Icons.star, star == MailOperation.star ? '${tr('Star')} (s)' : '${tr('Unstar')} (s)', () => mail.act(star, ids: ids)),
+          if (widget.onMenu != null)
+            Builder(
+              builder: (context) => button('more', Icons.more_vert, tr('More actions'), () {
+                final box = context.findRenderObject() as RenderBox?;
+                widget.onMenu!(null, box == null ? Offset.zero : box.localToGlobal(box.size.bottomLeft(Offset.zero)));
+              }),
+            ),
+          button('clear', Icons.close, '${tr('Clear the selection')} (Esc)', () {
+            mail.checked.clear();
+            mail.notify();
+          }),
+        ],
+      ),
+    );
+  }
 }
 
-class MessageRow extends StatelessWidget {
+class MessageRow extends StatefulWidget {
   const MessageRow({
     super.key,
     required this.summary,
@@ -126,28 +224,63 @@ class MessageRow extends StatelessWidget {
     required this.onTap,
     required this.onCheck,
     required this.onStar,
+    this.onRange,
+    this.onArchive,
+    this.onTrash,
+    this.onMenu,
+    this.canArchive = true,
+    this.canTrash = true,
+    this.canStar = true,
     this.sent = false,
   });
   final Summary summary;
-  final bool cursor, open, checked, checking, sent;
+  final bool cursor, open, checked, checking, sent, canArchive, canTrash, canStar;
   final VoidCallback onTap, onCheck, onStar;
+  final VoidCallback? onRange, onArchive, onTrash;
+  final ValueChanged<Offset>? onMenu;
+
+  @override
+  State<MessageRow> createState() => _MessageRowState();
+}
+
+/// omamail's MessageRow: a plain click opens, Ctrl+click checks the row, Shift+click checks or
+/// clears the range from the cursor, a middle click archives, a right click opens the menu.
+/// Hovered, the row shows archive and trash beside the star, and its tick box.
+class _MessageRowState extends State<MessageRow> {
+  bool hot = false;
+
+  void _tap() {
+    final keys = HardwareKeyboard.instance;
+    if (keys.isShiftPressed && widget.onRange != null) {
+      widget.onRange!();
+    } else if (keys.isControlPressed) {
+      widget.onCheck();
+    } else {
+      widget.onTap();
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
+    final summary = widget.summary;
+    final cursor = widget.cursor, checked = widget.checked, sent = widget.sent;
+    final checking = widget.checking || hot;
+    final onStar = widget.onStar, onCheck = widget.onCheck;
     final scheme = Theme.of(context).colorScheme;
     final text = Theme.of(context).textTheme;
     final unread = summary.unread;
     final who = sent ? (summary.to.isEmpty ? '' : trf('To: {0}', [summary.to.map((p) => p.label).join(', ')])) : summary.from.label;
     final background = cursor ? scheme.secondaryContainer : (checked ? scheme.primary.withValues(alpha: .10) : Colors.transparent);
     final strong = text.bodyMedium?.copyWith(fontWeight: unread ? FontWeight.w700 : FontWeight.w500);
-    return Padding(
+    final row = Padding(
       padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm, vertical: 2),
       child: Material(
         color: background,
         borderRadius: BorderRadius.circular(cornerSizes(context).control),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: onTap,
+          onTap: _tap,
+          onSecondaryTapUp: widget.onMenu == null ? null : (d) => widget.onMenu!(d.globalPosition),
           canRequestFocus: false,
           child: Padding(
             padding: const EdgeInsets.fromLTRB(AppSpace.sm, AppSpace.sm, AppSpace.sm, AppSpace.sm),
@@ -187,15 +320,18 @@ class MessageRow extends StatelessWidget {
                             child: Text(summary.subject.isEmpty ? tr('(no subject)') : summary.subject,
                                 style: text.bodyMedium?.copyWith(fontWeight: unread ? FontWeight.w600 : FontWeight.w400), maxLines: 1, overflow: TextOverflow.ellipsis),
                           ),
-                          InkResponse(
-                            onTap: onStar,
-                            canRequestFocus: false,
-                            radius: 14,
-                            child: Tooltip(
-                              message: summary.starred ? tr('Unstar') : tr('Star'),
-                              child: Icon(summary.starred ? Icons.star : Icons.star_border, size: 16, color: summary.starred ? (markColors(context).fresh) : scheme.onSurfaceVariant.withValues(alpha: .6)),
+                          if (hot && !widget.checking && widget.canArchive && widget.onArchive != null)
+                            _RowButton(key: const ValueKey('row-archive'), icon: Icons.archive_outlined, tip: '${tr('Archive')} · e', onTap: widget.onArchive!),
+                          if (hot && !widget.checking && widget.canTrash && widget.onTrash != null)
+                            _RowButton(key: const ValueKey('row-trash'), icon: Icons.delete_outline, tip: '${tr('Move to the trash')} · d', onTap: widget.onTrash!),
+                          if (widget.canStar && (hot || summary.starred || !widget.checking))
+                            _RowButton(
+                              key: const ValueKey('row-star'),
+                              icon: summary.starred ? Icons.star : Icons.star_border,
+                              tip: '${summary.starred ? tr('Unstar') : tr('Star')} · s',
+                              color: summary.starred ? markColors(context).fresh : null,
+                              onTap: onStar,
                             ),
-                          ),
                         ],
                       ),
                       Text(summary.snippet, style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant), maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -206,6 +342,39 @@ class MessageRow extends StatelessWidget {
             ),
           ),
         ),
+      ),
+    );
+    return MouseRegion(
+      onEnter: (_) => setState(() => hot = true),
+      onExit: (_) => setState(() => hot = false),
+      child: Listener(
+        onPointerDown: (e) {
+          if (e.buttons == kMiddleMouseButton && widget.canArchive) widget.onArchive?.call();
+        },
+        child: row,
+      ),
+    );
+  }
+}
+
+/// A small icon button on a row (archive, trash, star), with the key in its tooltip.
+class _RowButton extends StatelessWidget {
+  const _RowButton({super.key, required this.icon, required this.tip, required this.onTap, this.color});
+  final IconData icon;
+  final String tip;
+  final VoidCallback onTap;
+  final Color? color;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return InkResponse(
+      onTap: onTap,
+      canRequestFocus: false,
+      radius: 14,
+      child: Tooltip(
+        message: tip,
+        child: Padding(padding: const EdgeInsets.symmetric(horizontal: 3), child: Icon(icon, size: 16, color: color ?? scheme.onSurfaceVariant.withValues(alpha: .75))),
       ),
     );
   }

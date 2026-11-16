@@ -177,6 +177,28 @@ void main() {
     expect(c.reader!.summary!.id, '3:INBOX');
   });
 
+  test('Shift+click range from the cursor; row targets; star and read follow the whole set', () async {
+    final (c, _) = await started();
+    final ids = [for (final m in c.messages) m.id];
+    c.setCursor(1);
+    c.checkRange(ids[3]);
+    expect(c.checked, {ids[1], ids[2], ids[3]});
+    expect(c.cursor, 3);
+    c.checkRange(ids[2]); // a checked endpoint clears the range
+    expect(c.checked, {ids[1]});
+    expect(c.rowTargets(ids[1]), [ids[1]]);
+    expect(c.rowTargets(ids[4]), [ids[4]], reason: 'an unchecked row means itself alone');
+    c.checkRange(ids[4]);
+    expect(c.rowTargets(ids[4]).toSet(), {ids[1], ids[2], ids[3], ids[4]});
+    // '4:INBOX' is starred, the rest are not: star them all; all starred: unstar.
+    expect(c.starFor(['4:INBOX']), MailOperation.unstar);
+    expect(c.starFor(['4:INBOX', '3:INBOX']), MailOperation.star);
+    final unread = c.messages.where((m) => m.unread).map((m) => m.id).toList();
+    final read = c.messages.where((m) => !m.unread).map((m) => m.id).toList();
+    if (unread.isNotEmpty) expect(c.readFor(unread), MailOperation.read);
+    if (read.isNotEmpty) expect(c.readFor(read), MailOperation.unread);
+  });
+
   test('Ctrl+A checks all, again none; actions take the checked rows', () async {
     final (c, _) = await started();
     c.checkAll();

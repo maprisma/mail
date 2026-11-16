@@ -1,5 +1,6 @@
 // Offscreen pictures of the window for the look check (MAPRISMA_SHOTS=<folder>), on the
 // in-memory backend with a fake account; without MAPRISMA_SHOTS they only check the states draw.
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -25,6 +26,30 @@ void main() {
       await key(tester, LogicalKeyboardKey.keyR, character: 'r');
       await saveShot(tester, '$name-4-composer-reply');
       expect(w.mail.reader, isNotNull);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  for (final (name, look) in [('dark', darkLook), ('light', lightLook)]) {
+    testWidgets('shots: hovered row, row menu, bulk bar and its menu ($name)', (tester) async {
+      final w = await openWindow(tester, look: look);
+      final ids = [for (final m in w.mail.messages) m.id];
+      final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+      await mouse.addPointer(location: tester.getCenter(find.byKey(ValueKey('row-${ids[1]}'))));
+      addTearDown(mouse.removePointer);
+      await tester.pump();
+      await saveShot(tester, '$name-8-row-hover');
+      await tester.tap(find.byKey(ValueKey('row-${ids[1]}')), buttons: kSecondaryMouseButton);
+      await settle(tester);
+      await saveShot(tester, '$name-9-row-menu');
+      await key(tester, LogicalKeyboardKey.escape);
+      w.mail.toggleCheck(ids[0]);
+      w.mail.checkRange(ids[2]);
+      await settle(tester);
+      await saveShot(tester, '$name-10-bulk-bar');
+      await tester.tap(find.byKey(const ValueKey('bulk-more')));
+      await settle(tester);
+      await saveShot(tester, '$name-11-bulk-menu');
       expect(tester.takeException(), isNull);
     });
   }

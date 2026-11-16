@@ -243,8 +243,8 @@ class MailHomeState extends State<MailHome> {
     }
   }
 
-  Future<void> moveDialog() async {
-    if (!mail.canMove || mail.targets().isEmpty) return;
+  Future<void> moveDialog([List<String>? ids]) async {
+    if (!mail.canMove || (ids ?? mail.targets()).isEmpty) return;
     List<String> folders;
     try {
       folders = await mail.moveTargets();
@@ -261,7 +261,96 @@ class MailHomeState extends State<MailHome> {
         children: [for (final f in folders) SimpleDialogOption(key: ValueKey('move-$f'), onPressed: () => Navigator.pop(context, f), child: Text(f))],
       ),
     );
-    if (chosen != null) await mail.moveTo(chosen);
+    if (chosen != null) await mail.moveTo(chosen, ids: ids);
+  }
+
+  final listPane = GlobalKey<MessageListState>();
+
+  /// The row menu (omamail's MessageMenu): right-click on a row, the bulk bar's ⋮, the Menu key or
+  /// Shift+F10. On a checked row (or [id] null) it acts on every checked row; on any other row on
+  /// that row alone, whatever else is checked.
+  Future<void> rowMenu(String? id, Offset at) async {
+    final ids = id == null ? mail.checked.toList() : mail.rowTargets(id);
+    if (ids.isEmpty) return;
+    final single = ids.length == 1 ? ids.single : null;
+    final index = single == null ? -1 : mail.messages.indexWhere((m) => m.id == single);
+    if (index >= 0 && mail.reader?.id != single) mail.setCursor(index);
+    final read = mail.readFor(ids), star = mail.starFor(ids);
+    Future<void> openThen(Future<void> Function() then) async {
+      if (single == null) return;
+      if (mail.reader?.id != single) await mail.open(single);
+      if (mounted) await then();
+    }
+
+    PopupMenuEntry<VoidCallback> item(String key, IconData icon, String label, String? keys, VoidCallback run, {bool danger = false}) {
+      final scheme = Theme.of(context).colorScheme;
+      final text = Theme.of(context).textTheme;
+      final color = danger ? scheme.error : scheme.onSurface;
+      return PopupMenuItem<VoidCallback>(
+        key: ValueKey('menu-$key'),
+        value: run,
+        height: 36,
+        child: Row(children: [
+          Icon(icon, size: 18, color: color),
+          const SizedBox(width: AppSpace.md),
+          Expanded(child: Text(label, style: text.bodyMedium?.copyWith(color: color))),
+          if (keys != null) ...[const SizedBox(width: AppSpace.lg), Text(keys, style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant))],
+        ]),
+      );
+    }
+
+    const line = PopupMenuDivider(height: 9);
+    final entries = <PopupMenuEntry<VoidCallback>>[
+      if (single == null)
+        PopupMenuItem<VoidCallback>(enabled: false, height: 32, child: Text(trf('{0} selected', [ids.length]), key: const ValueKey('menu-count')))
+      else ...[
+        item('open', Icons.mail_outline, tr('Open'), 'o', () => unawaited(mail.open(single))),
+        item('reply', Icons.reply, tr('Reply'), 'r', () => unawaited(openThen(() => reply(DraftKind.reply)))),
+        item('reply-all', Icons.reply_all, tr('Reply all'), 'a', () => unawaited(openThen(() => reply(DraftKind.replyAll)))),
+        item('forward', Icons.forward, tr('Forward'), 'f', () => unawaited(openThen(() => reply(DraftKind.forward)))),
+      ],
+      line,
+      if (mail.canDo(MailOperation.archive)) item('archive', Icons.archive_outlined, tr('Archive'), 'e', () => unawaited(mail.act(MailOperation.archive, ids: ids))),
+      if (mail.canMove) item('move', Icons.drive_file_move_outlined, tr('Move to…'), 'v', () => unawaited(moveDialog(ids))),
+      if (mail.canDo(MailOperation.trash)) item('trash', Icons.delete_outline, tr('Move to the trash'), 'd', () => unawaited(mail.act(MailOperation.trash, ids: ids)), danger: true),
+      if (mail.canDo(MailOperation.spam)) item('spam', Icons.report_outlined, tr('Report spam'), null, () => unawaited(mail.act(MailOperation.spam, ids: ids)), danger: true),
+      line,
+      read == MailOperation.read
+          ? item('read', Icons.mark_email_read_outlined, tr('Mark as read'), 'Shift+I', () => unawaited(mail.act(MailOperation.read, ids: ids)))
+          : item('unread', Icons.mark_email_unread_outlined, tr('Mark as unread'), 'Shift+U', () => unawaited(mail.act(MailOperation.unread, ids: ids))),
+      if (mail.canDo(MailOperation.star))
+        star == MailOperation.star
+            ? item('star', Icons.star_border, tr('Star'), 's', () => unawaited(mail.act(MailOperation.star, ids: ids)))
+            : item('unstar', Icons.star, tr('Unstar'), 's', () => unawaited(mail.act(MailOperation.unstar, ids: ids))),
+      if (single != null && ai != null) ...[
+        line,
+        item('summary', Icons.auto_awesome_outlined, tr('Summarise with AI'), 'Shift+S', () => unawaited(openThen(() => summarize()))),
+      ],
+      if (single == null || mail.checked.isNotEmpty) ...[
+        line,
+        item('clear', Icons.close, tr('Clear the selection'), 'Esc', () {
+          mail.checked.clear();
+          mail.notify();
+        }),
+      ],
+    ];
+    final overlay = Overlay.of(context).context.findRenderObject() as RenderBox;
+    final local = overlay.globalToLocal(at);
+    final run = await showMenu<VoidCallback>(
+      context: context,
+      position: RelativeRect.fromRect(local & const Size(1, 1), Offset.zero & overlay.size),
+      constraints: const BoxConstraints(minWidth: 240, maxWidth: 340),
+      items: entries,
+    );
+    if (run != null && mounted) run();
+  }
+
+  /// Menu key / Shift+F10: the menu of the cursor's row.
+  void _keyboardMenu() {
+    final c = mail.current;
+    if (c == null) return;
+    final at = listPane.currentState?.rowAnchor(c.id) ?? (context.findRenderObject() as RenderBox?)?.localToGlobal(const Offset(240, 120)) ?? Offset.zero;
+    unawaited(rowMenu(c.id, at));
   }
 
   /// Shift+S: the open conversation's summary (cached per thread and latest message).
@@ -364,6 +453,10 @@ class MailHomeState extends State<MailHome> {
     final reading = mail.reader != null;
     if (ctrl && !alt && key == LogicalKeyboardKey.keyA) {
       mail.checkAll();
+      return true;
+    }
+    if (key == LogicalKeyboardKey.contextMenu || (shift && !ctrl && !alt && key == LogicalKeyboardKey.f10)) {
+      _keyboardMenu();
       return true;
     }
     if (ctrl || alt || keys.isMetaPressed) return false;
@@ -486,15 +579,17 @@ class MailHomeState extends State<MailHome> {
     }
     return LayoutBuilder(builder: (context, box) {
       final layout = layoutFor(box.maxWidth);
-      final list = MessageList(
-        key: const ValueKey('list-pane'),
+      final Widget list = KeyedSubtree(key: const ValueKey('list-pane'), child: MessageList(
+        key: listPane,
         mail: mail,
+        onMenu: (id, at) => unawaited(rowMenu(id, at)),
+        onMove: (ids) => unawaited(moveDialog(ids)),
         onOpen: (i) {
           mail.setCursor(i);
           unawaited(mail.open(mail.messages[i].id));
         },
         onRetry: () => unawaited(mail.load()),
-      );
+      ));
       final content = _content(layout);
       Widget body;
       switch (layout) {

@@ -9,6 +9,7 @@
 library;
 
 import 'dart:async';
+import 'dart:math';
 
 import 'api.dart';
 import 'models.dart';
@@ -390,6 +391,39 @@ final class MailController extends Notifier {
     notify();
   }
 
+  /// Shift+click (omamail's toggleRange): the rows from the cursor to [id] take [id]'s next
+  /// state (all checked, or all cleared when [id] was checked); the cursor moves to [id] so the
+  /// next stretch starts there.
+  void checkRange(String id) {
+    final to = messages.indexWhere((m) => m.id == id);
+    if (to < 0) return;
+    final from = messages.isEmpty ? to : cursor.clamp(0, messages.length - 1);
+    final range = [for (var i = min(from, to); i <= max(from, to); i++) messages[i].id];
+    if (checked.contains(id)) {
+      checked.removeAll(range);
+    } else {
+      checked.addAll(range);
+    }
+    cursor = to;
+    notify();
+  }
+
+  /// A row's own button or menu: the selection when [id] is checked, that row alone when not
+  /// (omamail's rule, so a click and a key on the same row never mean different messages).
+  List<String> rowTargets(String id) => checked.contains(id) ? checked.toList() : [id];
+
+  /// Star unless every one of [ids] is starred already (then unstar).
+  MailOperation starFor(List<String> ids) {
+    final rows = [for (final m in messages) if (ids.contains(m.id)) m];
+    return rows.isNotEmpty && rows.every((m) => m.starred) ? MailOperation.unstar : MailOperation.star;
+  }
+
+  /// Read unless every one of [ids] is read already (then unread).
+  MailOperation readFor(List<String> ids) {
+    final rows = [for (final m in messages) if (ids.contains(m.id)) m];
+    return rows.isNotEmpty && rows.every((m) => !m.unread) ? MailOperation.unread : MailOperation.read;
+  }
+
   /// Ctrl+A: every loaded row, or none.
   void checkAll() {
     if (checked.length == messages.length) {
@@ -662,9 +696,9 @@ final class MailController extends Notifier {
   static bool _imapFolders(String provider) => provider == 'imap' || provider == 'outlook';
 
   /// Moves the targets out of the inbox into [folder] (IMAP).
-  Future<void> moveTo(String folder) async {
+  Future<void> moveTo(String folder, {List<String>? ids}) async {
     final a = account;
-    final ids = targets();
+    ids ??= targets();
     if (a == null || ids.isEmpty || !canMove) return;
     final before = List<Summary>.of(messages);
     final beforeCursor = cursor;
