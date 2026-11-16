@@ -129,4 +129,55 @@ void main() {
     await key(tester, LogicalKeyboardKey.contextMenu);
     expect(find.byKey(const ValueKey('menu-open')), findsOneWidget);
   });
+
+  testWidgets('Shift on a row\'s tick box checks the range too', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    final ids = [for (final m in mail.messages) m.id];
+    await click(tester, row(ids[0]), ctrl: true);
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+    await tester.tap(find.descendant(of: row(ids[2]), matching: find.byType(Checkbox)));
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+    await settle(tester);
+    expect(mail.checked, {ids[0], ids[1], ids[2]});
+  });
+
+  testWidgets('a middle press dragged away archives nothing; a full middle click does', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    final ids = [for (final m in mail.messages) m.id];
+    final g = await tester.startGesture(tester.getCenter(row(ids[0])), kind: PointerDeviceKind.mouse, buttons: kMiddleMouseButton);
+    await g.moveBy(const Offset(0, 200));
+    await g.up();
+    await settle(tester);
+    expect(mail.messages.map((m) => m.id), contains(ids[0]));
+    await tester.tap(row(ids[0]), buttons: kMiddleMouseButton);
+    await settle(tester);
+    expect(mail.messages.map((m) => m.id), isNot(contains(ids[0])));
+  });
+
+  testWidgets('Move to…: a new view (here a search) while the picker is open moves nothing', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    final ids = [for (final m in mail.messages) m.id];
+    await rightClick(tester, row(ids[1]));
+    await tester.tap(find.byKey(const ValueKey('menu-move')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('move-dialog')), findsOneWidget);
+    await tester.runAsync(() => mail.search('parcel'));
+    await settle(tester);
+    expect(mail.canMove, isTrue, reason: 'still an IMAP inbox: only the view check stops it');
+    await tester.tap(find.byKey(const ValueKey('move-Projects')));
+    await settle(tester);
+    expect(w.fake.folders['imap:me@example.org']!['Projects'], isNull);
+    // Back in the same view, the move goes through.
+    await tester.runAsync(() => mail.search(''));
+    await settle(tester);
+    await rightClick(tester, row(ids[1]));
+    await tester.tap(find.byKey(const ValueKey('menu-move')));
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('move-Projects')));
+    await settle(tester);
+    expect(w.fake.folders['imap:me@example.org']!['Projects']!.single.id, ids[1]);
+  });
 }

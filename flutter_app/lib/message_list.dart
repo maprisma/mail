@@ -1,4 +1,3 @@
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
@@ -292,7 +291,7 @@ class _MessageRowState extends State<MessageRow> {
                   child: checking
                       ? Padding(
                           padding: const EdgeInsets.only(top: 2),
-                          child: SizedBox(height: 18, width: 18, child: Checkbox(value: checked, onChanged: (_) => onCheck(), visualDensity: VisualDensity.compact, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap)),
+                          child: SizedBox(height: 18, width: 18, child: Checkbox(value: checked, onChanged: (_) => HardwareKeyboard.instance.isShiftPressed && widget.onRange != null ? widget.onRange!() : onCheck(), visualDensity: VisualDensity.compact, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap)),
                         )
                       : Padding(
                           padding: const EdgeInsets.only(top: 6, left: 4),
@@ -347,10 +346,10 @@ class _MessageRowState extends State<MessageRow> {
     return MouseRegion(
       onEnter: (_) => setState(() => hot = true),
       onExit: (_) => setState(() => hot = false),
-      child: Listener(
-        onPointerDown: (e) {
-          if (e.buttons == kMiddleMouseButton && widget.canArchive) widget.onArchive?.call();
-        },
+      // A middle click archives (omamail): on a finished click only, never on a press that is
+      // dragged away or cancelled.
+      child: GestureDetector(
+        onTertiaryTapUp: widget.canArchive && widget.onArchive != null ? (_) => widget.onArchive!() : null,
         child: row,
       ),
     );

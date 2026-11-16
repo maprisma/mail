@@ -243,16 +243,21 @@ class MailHomeState extends State<MailHome> {
     }
   }
 
+  /// v, Move to…: the folder picker for [ids] (default: the targets). The ids are taken now and
+  /// moved only in the same view: after a switch of account, mailbox or search they would name
+  /// other messages (an IMAP id is only unique within one account), so the move is dropped.
   Future<void> moveDialog([List<String>? ids]) async {
-    if (!mail.canMove || (ids ?? mail.targets()).isEmpty) return;
+    final targets = ids ?? mail.targets();
+    if (!mail.canMove || targets.isEmpty) return;
+    final view = mail.view;
     List<String> folders;
     try {
       folders = await mail.moveTargets();
     } on RpcError catch (e) {
-      mail.tell('action_failed', [e.message], true);
+      if (mail.view == view) mail.tell('action_failed', [e.message], true);
       return;
     }
-    if (!mounted || folders.isEmpty) return;
+    if (!mounted || folders.isEmpty || mail.view != view) return;
     final chosen = await showDialog<String>(
       context: context,
       builder: (context) => SimpleDialog(
@@ -261,7 +266,7 @@ class MailHomeState extends State<MailHome> {
         children: [for (final f in folders) SimpleDialogOption(key: ValueKey('move-$f'), onPressed: () => Navigator.pop(context, f), child: Text(f))],
       ),
     );
-    if (chosen != null) await mail.moveTo(chosen, ids: ids);
+    if (chosen != null && mail.view == view) await mail.moveTo(chosen, ids: targets);
   }
 
   final listPane = GlobalKey<MessageListState>();
@@ -276,10 +281,15 @@ class MailHomeState extends State<MailHome> {
     final index = single == null ? -1 : mail.messages.indexWhere((m) => m.id == single);
     if (index >= 0 && mail.reader?.id != single) mail.setCursor(index);
     final read = mail.readFor(ids), star = mail.starFor(ids);
+    // Reply, Forward, Summarise act on the open message: only when [single] is the one that
+    // opened (another click, a key or a switch meanwhile wins; nothing is sent to the wrong one).
+    final view = mail.view;
     Future<void> openThen(Future<void> Function() then) async {
       if (single == null) return;
       if (mail.reader?.id != single) await mail.open(single);
-      if (mounted) await then();
+      final r = mail.reader;
+      if (!mounted || mail.view != view || r == null || r.id != single || r.loading || r.summary == null) return;
+      await then();
     }
 
     PopupMenuEntry<VoidCallback> item(String key, IconData icon, String label, String? keys, VoidCallback run, {bool danger = false}) {

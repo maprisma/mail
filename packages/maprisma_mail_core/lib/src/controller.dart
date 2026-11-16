@@ -121,6 +121,10 @@ final class MailController extends Notifier {
   /// Counts changes of the view (account, mailbox, search): an action's late answer only
   /// touches the list it was started in.
   int _view = 0;
+
+  /// The view's generation (account, mailbox, search): a flow that waits (a picker, a menu) acts
+  /// only while it is unchanged.
+  int get view => _view;
   Timer? _quietReload;
 
   MailAccount? get account => accounts.where((a) => a.id == activeId).firstOrNull;

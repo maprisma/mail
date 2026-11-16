@@ -20,6 +20,10 @@ IMAP/SMTP, JMAP, MIME, sanitising, outbox and caching work this app stands on. S
   Alt+Z takes it back while it waits (Settings › Undo send).
 - omamail's keys: j/k, o/Enter, u, n/p, e, d, s, v, Shift+I/U, x, r/a/f, c, /, Ctrl+1–9,
   Alt+1–0, ?, Esc (plus F5, Ctrl+, and F12).
+- Mouse, as in omamail: right-click a message (or Menu / Shift+F10) for all its actions; hover
+  shows archive, trash and star; a middle click archives; Ctrl+click checks a message,
+  Shift+click a range. With messages checked the list header becomes a bulk bar (all/none,
+  archive, trash, move, read/unread, star, ⋮, clear); a menu on a checked row acts on all of them.
 - Unread counts from omamail's background checks (IMAP IDLE), in the sidebar and window title.
 - 8 languages, Settings › Language, Corners, F12 screenshots, remembered window size.
 - Bar icon: a tray on KDE Plasma and Hyprland, a panel applet on COSMIC; a click shows or hides
