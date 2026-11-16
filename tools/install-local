@@ -88,6 +88,8 @@ for f in maprisma-mail-tray maprisma-mail-applet; do
   install -m755 "$root/bar/target/release/$f" "$bin/.$f.new"
   mv -f "$bin/.$f.new" "$bin/$f"
 done
+# 0.7.0: the unread icon is an "-active-symbolic" one (Maprisma Shell draws it in the accent).
+rm -f "$icons/io.github.ubruckhaus.CosmicMaprismaMail-unread-symbolic.svg"
 for icon in "$root"/packaging/bar/*.svg; do
   install -m644 "$icon" "$icons/$(basename "$icon")"
 done

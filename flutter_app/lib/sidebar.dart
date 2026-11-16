@@ -5,6 +5,7 @@ import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 
 import 'app_look.dart';
 import 'labels.dart';
+import 'message_list.dart';
 import 'theme.dart';
 
 /// The mailboxes and accounts, in Maprisma Settings' sidebar style (a rounded panel of entries,
@@ -26,6 +27,39 @@ class MailSidebar extends StatelessWidget {
   final bool rail;
 
   static const width = 232.0, railWidth = 56.0;
+
+  /// What a drop of messages on [mailbox] does: Archive, Trash and Spam move them there, Starred
+  /// stars them; other mailboxes take no drop (there is no "back to the inbox" in omamail's
+  /// actions).
+  static MailOperation? dropAction(String mailbox) => switch (mailbox) {
+        'archive' => MailOperation.archive,
+        'trash' => MailOperation.trash,
+        'spam' => MailOperation.spam,
+        'starred' => MailOperation.star,
+        _ => null,
+      };
+
+  /// [mailbox]'s entry as a drop target for messages dragged from the list (only in the view they
+  /// were dragged from, and only where the account can do it here).
+  Widget _drop(String mailbox, Widget Function(bool over) entry) {
+    final op = dropAction(mailbox);
+    if (op == null) return entry(false);
+    // Only the dragged messages still in the list: one archived or trashed meanwhile (a key during
+    // the drag) is not sent again.
+    List<String> present(MailDrag d) {
+      final listed = {for (final m in mail.messages) m.id};
+      return [for (final id in d.ids) if (listed.contains(id)) id];
+    }
+
+    return DragTarget<MailDrag>(
+      onWillAcceptWithDetails: (d) => d.data.view == mail.view && present(d.data).isNotEmpty && mail.canDo(op) && mailbox != mail.mailbox,
+      onAcceptWithDetails: (d) {
+        final ids = present(d.data);
+        if (d.data.view == mail.view && ids.isNotEmpty) mail.act(op, ids: ids);
+      },
+      builder: (context, candidates, _) => entry(candidates.isNotEmpty),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -50,16 +84,20 @@ class MailSidebar extends StatelessWidget {
                   for (var i = 0; i < boxes.length; i++)
                     Padding(
                       padding: const EdgeInsets.only(bottom: AppSpace.xs),
-                      child: SidebarEntry(
-                        key: ValueKey('mailbox-${boxes[i]}'),
-                        icon: mailboxIcon(boxes[i], on: boxes[i] == mail.mailbox),
-                        label: mailboxName(boxes[i]),
-                        badge: boxes[i] == 'inbox' && unread > 0 ? '$unread' : null,
-                        shortcut: i < 9 ? 'Ctrl+${i + 1}' : null,
-                        on: boxes[i] == mail.mailbox && mail.query.isEmpty,
-                        radius: pill,
-                        rail: rail,
-                        onTap: () => onMailbox(boxes[i]),
+                      child: _drop(
+                        boxes[i],
+                        (over) => SidebarEntry(
+                          key: ValueKey('mailbox-${boxes[i]}'),
+                          icon: mailboxIcon(boxes[i], on: boxes[i] == mail.mailbox),
+                          label: mailboxName(boxes[i]),
+                          badge: boxes[i] == 'inbox' && unread > 0 ? '$unread' : null,
+                          shortcut: i < 9 ? 'Ctrl+${i + 1}' : null,
+                          on: boxes[i] == mail.mailbox && mail.query.isEmpty,
+                          drop: over,
+                          radius: pill,
+                          rail: rail,
+                          onTap: () => onMailbox(boxes[i]),
+                        ),
                       ),
                     ),
                   if (mail.accounts.length > 1 || rail) ...[
@@ -112,7 +150,11 @@ class SidebarEntry extends StatelessWidget {
     this.shortcut,
     this.rail = false,
     this.warning = false,
+    this.drop = false,
   });
+
+  /// Messages are dragged over the entry and may be dropped on it.
+  final bool drop;
   final IconData icon;
   final String label;
   final String? badge, shortcut;
@@ -129,8 +171,8 @@ class SidebarEntry extends StatelessWidget {
         ? null
         : Text(badge!, style: text.labelSmall?.copyWith(color: on ? scheme.primary : scheme.onSurfaceVariant, fontFeatures: const [FontFeature.tabularFigures()], fontWeight: FontWeight.w600));
     final entry = Material(
-      color: on ? scheme.onSurface.withValues(alpha: .12) : Colors.transparent,
-      borderRadius: BorderRadius.circular(radius),
+      color: drop ? scheme.primary.withValues(alpha: .22) : (on ? scheme.onSurface.withValues(alpha: .12) : Colors.transparent),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(radius), side: drop ? BorderSide(color: scheme.primary, width: 1.5) : BorderSide.none),
       clipBehavior: Clip.antiAlias,
       child: InkWell(
         onTap: onTap,

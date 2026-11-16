@@ -62,6 +62,11 @@ impl cosmic::Application for Applet {
     }
 
     fn init(core: Core, _flags: ()) -> (Self, Task<Message>) {
+        // At login: Mail starts hidden and checks in the background, so the icon shows new mail.
+        let paths = mail_bar::paths::Paths::session();
+        if paths.start_in_background(&state::read(&paths, std::path::Path::new("/proc"))) {
+            Programs::session().background().spawn_logged();
+        }
         (Self { core, ..Default::default() }, Task::none())
     }
 

@@ -56,6 +56,8 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
   WindowStyleWatcher? _windowStyle;
   String _title = '';
   bool _busy = false;
+  /// What the runner was told about Settings › Keep checking … (null: nothing yet).
+  bool? _keep;
 
   /// The start's words, kept until the mail has started (compose needs the accounts).
   List<String> _pendingWords = const [];
@@ -151,6 +153,11 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     if (mail.sending != _busy) {
       _busy = mail.sending;
       unawaited(AppWindow.busy(_busy));
+    }
+    final keep = settings['keep_running'] != false;
+    if (keep != _keep) {
+      _keep = keep;
+      unawaited(AppWindow.keep(keep));
     }
     // The bar icon: unread count and whether every account checks fine (written when it changed).
     if (mail.started) widget.barState?.write(unread: count, accounts: mail.accounts.length, accountsOk: mail.accountsOk);

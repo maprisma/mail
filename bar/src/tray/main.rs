@@ -2,7 +2,8 @@
 //! Hyprland (COSMIC has the applet). Left click toggles the window (`maprisma-mail --toggle`),
 //! middle click writes a new message (`--compose`); the menu: Open Maprisma Mail, Compose, Check
 //! for mail (`--check`: a running window checks every account and stays as it is), Settings…
-//! (`--page settings`), Quit tray. The icon follows the state the window writes (src/state.rs):
+//! (`--page settings`), Quit Maprisma Mail (`--quit`, while it runs), Quit tray. At login the tray
+//! starts Mail hidden (`--hidden`) when Settings › Keep checking … is on. The icon follows the state the window writes (src/state.rs):
 //! plain while closed or nothing is unread, the unread variant with the count in the tooltip,
 //! the problem one when an account could not be checked.
 use mail_bar::i18n::tr;
@@ -31,6 +32,8 @@ enum Action {
     Compose,
     Check,
     Settings,
+    /// Quit Maprisma Mail (shown while it runs).
+    QuitMail,
     Quit,
 }
 
@@ -50,7 +53,7 @@ impl Item {
     }
 }
 
-fn menu(_status: &Status) -> Item {
+fn menu(status: &Status) -> Item {
     let item = |id, label: String, action| Item { id, label, enabled: true, separator: false, children: vec![], action };
     let mut separator = item(5, String::new(), None);
     separator.separator = true;
@@ -61,8 +64,11 @@ fn menu(_status: &Status) -> Item {
         item(3, tr("Check for mail"), Some(Action::Check)),
         item(4, tr("Settings…"), Some(Action::Settings)),
         separator,
-        item(6, tr("Quit tray"), Some(Action::Quit)),
     ];
+    if status.running {
+        root.children.push(item(7, tr("Quit Maprisma Mail"), Some(Action::QuitMail)));
+    }
+    root.children.push(item(6, tr("Quit tray"), Some(Action::Quit)));
     root
 }
 
@@ -310,6 +316,7 @@ fn command(programs: &Programs, action: Action) -> Option<mail_bar::programs::Co
         Action::Compose => programs.compose(),
         Action::Check => programs.check(),
         Action::Settings => programs.settings(),
+        Action::QuitMail => programs.quit(),
         Action::Quit => return None,
     })
 }
@@ -352,6 +359,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             tokio::time::sleep(Duration::from_secs(2)).await;
         }
     });
+    // At login: Mail starts hidden and checks in the background, so the icon shows new mail.
+    if paths.start_in_background(&state::read(&paths, Path::new("/proc"))) {
+        programs.background().spawn_logged();
+    }
     // The window's state every 2 s (a tiny file in memory, and its process in /proc).
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let mut language = mail_bar::i18n::current();
@@ -393,6 +404,11 @@ mod tests {
         assert!(m.find(5).unwrap().separator);
         assert_eq!(m.find(6).unwrap().action, Some(Action::Quit));
         assert!(m.find(99).is_none());
+        assert!(m.find(7).is_none(), "no Quit Maprisma Mail while it is closed");
+        let running = menu(&Status { running: true, ..Status::default() });
+        let labels: Vec<&str> = running.children.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["Open Maprisma Mail", "Compose", "Check for mail", "Settings…", "", "Quit Maprisma Mail", "Quit tray"]);
+        assert_eq!(running.find(7).unwrap().action, Some(Action::QuitMail));
         mail_bar::i18n::set_language("de");
         assert_eq!(menu(&Status::default()).find(6).unwrap().label, mail_bar::i18n::tr_in(1, "Quit tray"));
         assert_ne!(menu(&Status::default()).find(6).unwrap().label, "Quit tray");
@@ -408,6 +424,7 @@ mod tests {
         assert_eq!(args(Action::Compose).as_deref(), Some("--compose"));
         assert_eq!(args(Action::Check).as_deref(), Some("--check"));
         assert_eq!(args(Action::Settings).as_deref(), Some("--page settings"));
+        assert_eq!(args(Action::QuitMail).as_deref(), Some("--quit"));
         assert_eq!(args(Action::Quit), None);
     }
 

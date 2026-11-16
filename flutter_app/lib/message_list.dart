@@ -6,6 +6,15 @@ import 'app_look.dart';
 import 'labels.dart';
 import 'theme.dart';
 
+/// Messages dragged from the list onto a mailbox in the sidebar: their ids, taken when the drag
+/// starts (the checked rows when the dragged row is checked), and the view they belong to (a drop
+/// after a switch of account, mailbox or search is refused).
+class MailDrag {
+  const MailDrag(this.ids, this.view);
+  final List<String> ids;
+  final int view;
+}
+
 /// The message list: sender and time, subject, a line of the text; unread in bold with a dot,
 /// the cursor's row on the selection colour, checked rows with a tick. Loading, empty and error
 /// states say what is going on (never a blank area).
@@ -159,6 +168,7 @@ class MessageListState extends State<MessageList> {
             onArchive: () => _rowAct(i, MailOperation.archive),
             onTrash: () => _rowAct(i, MailOperation.trash),
             onMenu: widget.onMenu == null ? null : (at) => widget.onMenu!(m.id, at),
+            drag: MailDrag(mail.rowTargets(m.id), mail.view),
           );
         },
       );
@@ -231,8 +241,12 @@ class MessageRow extends StatefulWidget {
     this.canTrash = true,
     this.canStar = true,
     this.sent = false,
+    this.drag,
   });
   final Summary summary;
+
+  /// What a drag of this row carries onto the sidebar; null: the row is not dragged.
+  final MailDrag? drag;
   final bool cursor, open, checked, checking, sent, canArchive, canTrash, canStar;
   final VoidCallback onTap, onCheck, onStar;
   final VoidCallback? onRange, onArchive, onTrash;
@@ -247,6 +261,17 @@ class MessageRow extends StatefulWidget {
 /// Hovered, the row shows archive and trash beside the star, and its tick box.
 class _MessageRowState extends State<MessageRow> {
   bool hot = false;
+
+  /// The pointer is over the tick box or a row button: a press there is that control's, never a
+  /// drag of the row (a mouse hovers before it presses).
+  bool overControl = false;
+
+  /// [child] as a control: no row drag starts on it.
+  Widget _control(Widget child) => MouseRegion(
+        onEnter: (_) => setState(() => overControl = true),
+        onExit: (_) => setState(() => overControl = false),
+        child: child,
+      );
 
   void _tap() {
     final keys = HardwareKeyboard.instance;
@@ -291,7 +316,7 @@ class _MessageRowState extends State<MessageRow> {
                   child: checking
                       ? Padding(
                           padding: const EdgeInsets.only(top: 2),
-                          child: SizedBox(height: 18, width: 18, child: Checkbox(value: checked, onChanged: (_) => HardwareKeyboard.instance.isShiftPressed && widget.onRange != null ? widget.onRange!() : onCheck(), visualDensity: VisualDensity.compact, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap)),
+                          child: _control(SizedBox(height: 18, width: 18, child: Checkbox(value: checked, onChanged: (_) => HardwareKeyboard.instance.isShiftPressed && widget.onRange != null ? widget.onRange!() : onCheck(), visualDensity: VisualDensity.compact, materialTapTargetSize: MaterialTapTargetSize.shrinkWrap))),
                         )
                       : Padding(
                           padding: const EdgeInsets.only(top: 6, left: 4),
@@ -320,17 +345,17 @@ class _MessageRowState extends State<MessageRow> {
                                 style: text.bodyMedium?.copyWith(fontWeight: unread ? FontWeight.w600 : FontWeight.w400), maxLines: 1, overflow: TextOverflow.ellipsis),
                           ),
                           if (hot && !widget.checking && widget.canArchive && widget.onArchive != null)
-                            _RowButton(key: const ValueKey('row-archive'), icon: Icons.archive_outlined, tip: '${tr('Archive')} · e', onTap: widget.onArchive!),
+                            _control(_RowButton(key: const ValueKey('row-archive'), icon: Icons.archive_outlined, tip: '${tr('Archive')} · e', onTap: widget.onArchive!)),
                           if (hot && !widget.checking && widget.canTrash && widget.onTrash != null)
-                            _RowButton(key: const ValueKey('row-trash'), icon: Icons.delete_outline, tip: '${tr('Move to the trash')} · d', onTap: widget.onTrash!),
+                            _control(_RowButton(key: const ValueKey('row-trash'), icon: Icons.delete_outline, tip: '${tr('Move to the trash')} · d', onTap: widget.onTrash!)),
                           if (widget.canStar && (hot || summary.starred || !widget.checking))
-                            _RowButton(
+                            _control(_RowButton(
                               key: const ValueKey('row-star'),
                               icon: summary.starred ? Icons.star : Icons.star_border,
                               tip: '${summary.starred ? tr('Unstar') : tr('Star')} · s',
                               color: summary.starred ? markColors(context).fresh : null,
                               onTap: onStar,
-                            ),
+                            )),
                         ],
                       ),
                       Text(summary.snippet, style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant), maxLines: 1, overflow: TextOverflow.ellipsis),
@@ -343,14 +368,59 @@ class _MessageRowState extends State<MessageRow> {
         ),
       ),
     );
+    final drag = widget.drag;
+    final draggable = drag == null
+        ? row
+        : Draggable<MailDrag>(
+            data: drag,
+            maxSimultaneousDrags: overControl ? 0 : 1,
+            dragAnchorStrategy: pointerDragAnchorStrategy,
+            feedback: _DragChip(count: drag.ids.length, subject: summary.subject),
+            childWhenDragging: Opacity(opacity: .45, child: row),
+            child: row,
+          );
     return MouseRegion(
       onEnter: (_) => setState(() => hot = true),
-      onExit: (_) => setState(() => hot = false),
+      onExit: (_) => setState(() {
+        hot = false;
+        overControl = false;
+      }),
       // A middle click archives (omamail): on a finished click only, never on a press that is
       // dragged away or cancelled.
       child: GestureDetector(
         onTertiaryTapUp: widget.canArchive && widget.onArchive != null ? (_) => widget.onArchive!() : null,
-        child: row,
+        child: draggable,
+      ),
+    );
+  }
+}
+
+/// What follows the pointer while messages are dragged: the subject, or the count of several.
+class _DragChip extends StatelessWidget {
+  const _DragChip({required this.count, required this.subject});
+  final int count;
+  final String subject;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final label = count > 1 ? trf('{0} messages', [count]) : (subject.isEmpty ? tr('(no subject)') : subject);
+    return Material(
+      key: const ValueKey('drag-chip'),
+      color: scheme.primary,
+      elevation: 4,
+      borderRadius: BorderRadius.circular(cornerSizes(context).control),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 260),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: AppSpace.md, vertical: AppSpace.sm),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(count > 1 ? Icons.mark_email_unread_outlined : Icons.mail_outline, size: 16, color: scheme.onPrimary),
+            const SizedBox(width: AppSpace.sm),
+            Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodyMedium?.copyWith(color: scheme.onPrimary, fontWeight: FontWeight.w600))),
+          ]),
+        ),
       ),
     );
   }

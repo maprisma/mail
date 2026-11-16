@@ -104,7 +104,7 @@ pub fn look(s: &Status) -> Look {
 pub fn icon(look: Look) -> &'static str {
     match look {
         Look::Problem => "io.github.ubruckhaus.CosmicMaprismaMail-problem-symbolic",
-        Look::Unread => "io.github.ubruckhaus.CosmicMaprismaMail-unread-symbolic",
+        Look::Unread => "io.github.ubruckhaus.CosmicMaprismaMail-unread-active-symbolic",
         Look::Idle | Look::Closed => "io.github.ubruckhaus.CosmicMaprismaMail-symbolic",
     }
 }
@@ -125,6 +125,7 @@ pub const TEXTS: &[&str] = &[
     "Check for mail",
     "Settings…",
     "Quit tray",
+    "Quit Maprisma Mail",
 ];
 
 /// The tooltip's lines.

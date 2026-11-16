@@ -84,6 +84,16 @@ impl Programs {
     pub fn settings(&self) -> Command {
         self.window_with(&["--page", "settings"])
     }
+
+    /// At login: Mail starts without its window and checks in the background.
+    pub fn background(&self) -> Command {
+        self.window_with(&["--hidden"])
+    }
+
+    /// Quit Maprisma Mail (menu): the running app ends (not while mail waits to be sent).
+    pub fn quit(&self) -> Command {
+        self.window_with(&["--quit"])
+    }
 }
 
 #[cfg(test)]
@@ -115,5 +125,7 @@ mod tests {
         assert_eq!(args(p.compose()), ("w".into(), "--compose".into()));
         assert_eq!(args(p.check()), ("w".into(), "--check".into()));
         assert_eq!(args(p.settings()), ("w".into(), "--page settings".into()));
+        assert_eq!(args(p.background()), ("w".into(), "--hidden".into()));
+        assert_eq!(args(p.quit()), ("w".into(), "--quit".into()));
     }
 }

@@ -199,6 +199,14 @@ void main() {
     if (read.isNotEmpty) expect(c.readFor(read), MailOperation.unread);
   });
 
+  test('the start reads every account\'s outbox before it says started (Quit waits for it)', () async {
+    final (c, fake) = await started();
+    final firstOutbox = fake.calls.indexOf('outbox.snapshot');
+    expect(firstOutbox, greaterThan(fake.calls.indexOf('accounts.list')));
+    expect(fake.calls.where((m) => m == 'outbox.snapshot').length, greaterThanOrEqualTo(c.accounts.length));
+    expect(firstOutbox, lessThan(fake.calls.indexOf('mail.watch')), reason: 'before the watches, i.e. before started');
+  });
+
   test('Ctrl+A checks all, again none; actions take the checked rows', () async {
     final (c, _) = await started();
     c.checkAll();

@@ -1,4 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 16 16"><defs><style type="text/css" id="current-color-scheme">.ColorScheme-Text { color:#232629; }</style></defs>
-  <path class="ColorScheme-Text" fill="currentColor" fill-rule="evenodd" transform="translate(0 3) scale(.75)" d="M2.5 3h11A1.5 1.5 0 0 1 15 4.5v7a1.5 1.5 0 0 1-1.5 1.5h-11A1.5 1.5 0 0 1 1 11.5v-7A1.5 1.5 0 0 1 2.5 3zM2.3 5v6.5c0 .1.1.2.2.2h11c.1 0 .2-.1.2-.2V5L8 9zm1.2-.7L8 7.4l4.5-3.1z"/>
-  <path class="ColorScheme-Text" fill="currentColor" d="M13 .8a2.7 2.7 0 1 1 0 5.4 2.7 2.7 0 0 1 0-5.4z"/>
-</svg>

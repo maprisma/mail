@@ -206,8 +206,17 @@ Watch's `bar/` crate.
   can be reused later); otherwise the window counts as closed. Another program of the same user
   could still write a false count: it is only an icon (no signal, no command uses the pid).
 - **Icons** (packaging/bar, symbolic, `currentColor` + KDE `ColorScheme-Text`): plain
-  (`…CosmicMaprismaMail-symbolic`, closed or nothing unread), unread (`-unread-symbolic`, a dot;
+  (`…CosmicMaprismaMail-symbolic`, closed or nothing unread), unread (`-unread-active-symbolic`,
+  a dot, in the accent: KDE `ColorScheme-Highlight`, Maprisma Shell colours `-active-symbolic` icons;
   the applet adds the count, the tray's tooltip says it), problem (`-problem-symbolic`, an account
   could not be checked; the tray's SNI status is then NeedsAttention).
+- **In the background** (Settings › Keep checking for mail when the window is closed, `keep_running`,
+  on by default): the close button hides the window like Esc; the backend keeps checking, so the
+  icon shows new mail. The tray (KDE, Hyprland) and the COSMIC applet start `maprisma-mail
+  --hidden` once when they start (at login) if Mail is not running, the setting is on and an
+  account exists (accounts.json lists one that is not pending). Ctrl+Q in the window and, on KDE and
+  Hyprland, Quit Maprisma Mail in the tray's menu (`--quit`) end it: only once Dart is ready (the
+  outbox of every account is read before that), and not while mail waits in the outbox or a message
+  is being written (the window comes up instead). `--hidden` with other words shows the window.
 - **Texts:** the bar's own (tooltip, menu) are in translations/*.json, built into the binaries
   (bar/src/i18n.rs); tools/i18n-keys reads bar/src too. Language from Mail's settings.json.
