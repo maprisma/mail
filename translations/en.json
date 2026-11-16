@@ -10,6 +10,7 @@
   "Another AI request is still running.": "Another AI request is still running.",
   "Application (client) ID": "Application (client) ID",
   "Archive the message": "Archive the message",
+  "Archive, trash, mark as spam or star: drop on that mailbox in the sidebar": "Archive, trash, mark as spam or star: drop on that mailbox in the sidebar",
   "Ask the AI to write or rewrite the message": "Ask the AI to write or rewrite the message",
   "Asking {0}… only this message and the conversation it answers are sent.": "Asking {0}… only this message and the conversation it answers are sent.",
   "By {0}. AI can be wrong: check with the messages.": "By {0}. AI can be wrong: check with the messages.",
@@ -29,6 +30,7 @@
   "Dictate": "Dictate",
   "Dictation is not available: {0}": "Dictation is not available: {0}",
   "Direct": "Direct",
+  "Drag": "Drag",
   "Easier: “Gmail with app password (IMAP)” needs no Google Cloud project, only 2-Step Verification and an app password.": "Easier: “Gmail with app password (IMAP)” needs no Google Cloud project, only 2-Step Verification and an app password.",
   "Enable the Gmail API…": "Enable the Gmail API…",
   "Enter the Application (client) ID of your Microsoft app (like 0a1b2c3d-…).": "Enter the Application (client) ID of your Microsoft app (like 0a1b2c3d-…).",
@@ -238,6 +240,7 @@
   "{0} did not answer": "{0} did not answer",
   "{0} is at Google Workspace: sign in with Google.": "{0} is at Google Workspace: sign in with Google.",
   "{0} is at Microsoft 365: sign in with Microsoft (work or school account).": "{0} is at Microsoft 365: sign in with Microsoft (work or school account).",
+  "{0} messages": "{0} messages",
   "{0} of {1} changes taken ({2})": "{0} of {1} changes taken ({2})",
   "{0} → {1}…": "{0} → {1}…",
   "{0}: servers found in {1}.": "{0}: servers found in {1}."

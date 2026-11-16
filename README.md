@@ -24,6 +24,7 @@ IMAP/SMTP, JMAP, MIME, sanitising, outbox and caching work this app stands on. S
   shows archive, trash and star; a middle click archives; Ctrl+click checks a message,
   Shift+click a range. With messages checked the list header becomes a bulk bar (all/none,
   archive, trash, move, read/unread, star, ⋮, clear); a menu on a checked row acts on all of them.
+- Drag messages (or all checked ones) onto Archive, Trash, Spam or Starred in the sidebar.
 - Unread counts from omamail's background checks (IMAP IDLE), in the sidebar and window title.
 - 8 languages, Settings › Language, Corners, F12 screenshots, remembered window size.
 - Bar icon: a tray on KDE Plasma and Hyprland, a panel applet on COSMIC; a click shows or hides

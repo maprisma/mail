@@ -21,6 +21,7 @@ List<(String, String)> keyTable() => [
       ('Shift+click', tr('Select or deselect every message up to it')),
       (tr('Middle click'), tr('Archive the message')),
       ('Menu, Shift+F10', tr('All actions for the message (also a right click)')),
+      (tr('Drag'), tr('Archive, trash, mark as spam or star: drop on that mailbox in the sidebar')),
       ('r / a / f', tr('Reply / reply all / forward')),
       ('c', tr('Compose')),
       ('Ctrl+Enter', tr('Send')),

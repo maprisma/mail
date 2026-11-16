@@ -50,6 +50,15 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('bulk-more')));
       await settle(tester);
       await saveShot(tester, '$name-11-bulk-menu');
+      await key(tester, LogicalKeyboardKey.escape);
+      final g = await tester.startGesture(tester.getCenter(find.byKey(ValueKey('row-${ids[0]}'))), kind: PointerDeviceKind.mouse);
+      await g.moveBy(const Offset(-30, 0));
+      await tester.pump();
+      await g.moveTo(tester.getCenter(find.byKey(const ValueKey('mailbox-trash'))));
+      await tester.pump();
+      await saveShot(tester, '$name-12-drag-to-trash');
+      await g.cancel();
+      await settle(tester);
       expect(tester.takeException(), isNull);
     });
   }

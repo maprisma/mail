@@ -180,4 +180,47 @@ void main() {
     await settle(tester);
     expect(w.fake.folders['imap:me@example.org']!['Projects']!.single.id, ids[1]);
   });
+
+  Future<void> drag(WidgetTester tester, Finder from, Finder to, {Future<void> Function()? midway}) async {
+    final g = await tester.startGesture(tester.getCenter(from), kind: PointerDeviceKind.mouse);
+    await g.moveBy(const Offset(-30, 0));
+    await tester.pump();
+    await g.moveTo(tester.getCenter(to));
+    await tester.pump();
+    if (midway != null) await midway();
+    await g.up();
+    await settle(tester);
+  }
+
+  testWidgets('drag a row onto Trash; the checked rows onto Archive; onto Starred stars', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    final ids = [for (final m in mail.messages) m.id];
+    await drag(tester, row(ids[0]), find.byKey(const ValueKey('mailbox-trash')));
+    expect(mail.messages.map((m) => m.id), isNot(contains(ids[0])));
+    expect(w.fake.folders['imap:me@example.org']!['trash']!.map((m) => m.id), contains(ids[0]));
+    await click(tester, row(ids[1]), ctrl: true);
+    await click(tester, row(ids[2]), ctrl: true);
+    await drag(tester, row(ids[2]), find.byKey(const ValueKey('mailbox-archive')));
+    expect(w.fake.folders['imap:me@example.org']!['archive']!.map((m) => m.id).toSet(), {ids[1], ids[2]});
+    await drag(tester, row(ids[4]), find.byKey(const ValueKey('mailbox-starred')));
+    expect(mail.messages.firstWhere((m) => m.id == ids[4]).starred, isTrue);
+    expect(mail.messages.map((m) => m.id), contains(ids[4]), reason: 'a star keeps it in the inbox');
+  });
+
+  testWidgets('a drop on Sent or after a new view does nothing; the chip names the count', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    final ids = [for (final m in mail.messages) m.id];
+    await drag(tester, row(ids[0]), find.byKey(const ValueKey('mailbox-sent')));
+    expect(mail.messages.map((m) => m.id), contains(ids[0]));
+    await click(tester, row(ids[0]), ctrl: true);
+    await click(tester, row(ids[1]), ctrl: true);
+    await drag(tester, row(ids[0]), find.byKey(const ValueKey('mailbox-trash')), midway: () async {
+      expect(find.text('2 messages'), findsOneWidget);
+      await tester.runAsync(() => mail.search('parcel'));
+      await tester.pump();
+    });
+    expect(w.fake.folders['imap:me@example.org']!['trash'] ?? const [], isEmpty);
+  });
 }

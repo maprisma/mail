@@ -6,6 +6,15 @@ import 'app_look.dart';
 import 'labels.dart';
 import 'theme.dart';
 
+/// Messages dragged from the list onto a mailbox in the sidebar: their ids, taken when the drag
+/// starts (the checked rows when the dragged row is checked), and the view they belong to (a drop
+/// after a switch of account, mailbox or search is refused).
+class MailDrag {
+  const MailDrag(this.ids, this.view);
+  final List<String> ids;
+  final int view;
+}
+
 /// The message list: sender and time, subject, a line of the text; unread in bold with a dot,
 /// the cursor's row on the selection colour, checked rows with a tick. Loading, empty and error
 /// states say what is going on (never a blank area).
@@ -159,6 +168,7 @@ class MessageListState extends State<MessageList> {
             onArchive: () => _rowAct(i, MailOperation.archive),
             onTrash: () => _rowAct(i, MailOperation.trash),
             onMenu: widget.onMenu == null ? null : (at) => widget.onMenu!(m.id, at),
+            drag: MailDrag(mail.rowTargets(m.id), mail.view),
           );
         },
       );
@@ -231,8 +241,12 @@ class MessageRow extends StatefulWidget {
     this.canTrash = true,
     this.canStar = true,
     this.sent = false,
+    this.drag,
   });
   final Summary summary;
+
+  /// What a drag of this row carries onto the sidebar; null: the row is not dragged.
+  final MailDrag? drag;
   final bool cursor, open, checked, checking, sent, canArchive, canTrash, canStar;
   final VoidCallback onTap, onCheck, onStar;
   final VoidCallback? onRange, onArchive, onTrash;
@@ -343,6 +357,16 @@ class _MessageRowState extends State<MessageRow> {
         ),
       ),
     );
+    final drag = widget.drag;
+    final draggable = drag == null
+        ? row
+        : Draggable<MailDrag>(
+            data: drag,
+            dragAnchorStrategy: pointerDragAnchorStrategy,
+            feedback: _DragChip(count: drag.ids.length, subject: summary.subject),
+            childWhenDragging: Opacity(opacity: .45, child: row),
+            child: row,
+          );
     return MouseRegion(
       onEnter: (_) => setState(() => hot = true),
       onExit: (_) => setState(() => hot = false),
@@ -350,7 +374,38 @@ class _MessageRowState extends State<MessageRow> {
       // dragged away or cancelled.
       child: GestureDetector(
         onTertiaryTapUp: widget.canArchive && widget.onArchive != null ? (_) => widget.onArchive!() : null,
-        child: row,
+        child: draggable,
+      ),
+    );
+  }
+}
+
+/// What follows the pointer while messages are dragged: the subject, or the count of several.
+class _DragChip extends StatelessWidget {
+  const _DragChip({required this.count, required this.subject});
+  final int count;
+  final String subject;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final label = count > 1 ? trf('{0} messages', [count]) : (subject.isEmpty ? tr('(no subject)') : subject);
+    return Material(
+      key: const ValueKey('drag-chip'),
+      color: scheme.primary,
+      elevation: 4,
+      borderRadius: BorderRadius.circular(cornerSizes(context).control),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 260),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: AppSpace.md, vertical: AppSpace.sm),
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Icon(count > 1 ? Icons.mark_email_unread_outlined : Icons.mail_outline, size: 16, color: scheme.onPrimary),
+            const SizedBox(width: AppSpace.sm),
+            Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: text.bodyMedium?.copyWith(color: scheme.onPrimary, fontWeight: FontWeight.w600))),
+          ]),
+        ),
       ),
     );
   }
