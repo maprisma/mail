@@ -7,11 +7,17 @@ abstract final class AppWindow {
   /// Calls from the runner: a second start's words ("open": `--compose`, `--page settings`,
   /// later mailto: links), "check" (`--check`, the window stays as it is) and the close
   /// button while [guard] is on ("close-request").
-  static void listen({void Function(List<String> words)? onOpen, void Function()? onCheck, Future<void> Function()? onCloseRequest}) {
+  static void listen({void Function(List<String> words)? onOpen, void Function()? onCheck, Future<void> Function()? onCloseRequest, Future<void> Function()? onQuitRequest}) {
     _channel.setMethodCallHandler((call) async {
       if (call.method == 'open' && call.arguments is List) onOpen?.call([for (final w in call.arguments as List) '$w']);
       // `maprisma-mail --check` while the window runs (the bar icon's menu): shown or not.
       if (call.method == 'check') onCheck?.call();
+      // The app is about to end (Quit, Ctrl+Q, the close button without Keep checking): the
+      // actions waiting for Undo go to the server first, then "quit-now".
+      if (call.method == 'quit-request') {
+        await onQuitRequest?.call();
+        await _call('quit-now');
+      }
       if (call.method == 'close-request') {
         final handler = onCloseRequest;
         if (handler == null) {

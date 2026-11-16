@@ -73,6 +73,7 @@ final class MailController extends Notifier {
     this.pageSize = 50,
     this.undoSeconds = 10,
     this.checkSeconds = 120,
+    this.actionDelay = Duration.zero,
   }) {
     _subscriptions.add(notifications.listen(_onNotification));
     if (backendRestarted != null) {
@@ -89,6 +90,24 @@ final class MailController extends Notifier {
 
   /// Seconds between background checks (30–3600).
   int checkSeconds;
+
+  /// How long an archive, trash, spam or move waits before it reaches the server; Undo (z, the
+  /// snackbar) cancels it meanwhile. Zero: at once, no Undo (tests that check the server).
+  /// Waiting instead of reversing: exact for every provider (an IMAP move gives the message a new
+  /// id; a reversed Gmail or JMAP archive would also move a conversation's sent messages).
+  Duration actionDelay;
+
+  final _pending = <_PendingAction>[];
+
+  /// Actions whose wait is over and whose call runs: their rows stay hidden until it answers.
+  final _executing = <_PendingAction, Future<bool>>{};
+
+  /// Actions waiting for the server or on their way to it.
+  bool get hasPending => _pending.isNotEmpty || _executing.isNotEmpty;
+
+  /// Undo can still cancel something (the snackbar's button goes when this turns false).
+  bool get canUndo => _pending.isNotEmpty;
+  Future<void>? _flushing;
 
   // --- state ----------------------------------------------------------------------------
   bool started = false;
@@ -142,8 +161,8 @@ final class MailController extends Notifier {
     return outbox[last.accountId]?.where((e) => e.id == last.sendId && e.queued).firstOrNull;
   }
 
-  void tell(String code, [List<Object?> values = const [], bool error = false]) {
-    notice = Notice(++_noticeSerial, code, values, error);
+  void tell(String code, [List<Object?> values = const [], bool error = false, bool undo = false]) {
+    notice = Notice(++_noticeSerial, code, values, error, undo);
     notify();
   }
 
@@ -312,7 +331,8 @@ final class MailController extends Notifier {
     try {
       final page = await api.mailList(a.id, mailbox: mailbox, query: query, limit: pageSize);
       if (generation != _listGeneration) return;
-      messages = [for (final m in asList(page['messages'])) Summary(asMap(m))];
+      final hidden = _pendingIds(a.id);
+      messages = [for (final m in asList(page['messages'])) if (!hidden.contains(asText(asMap(m)['id']))) Summary(asMap(m))];
       nextPageToken = asText(page['nextPageToken']);
       estimate = page['estimate'] is int ? page['estimate'] as int : messages.length;
       final at = keep == null ? -1 : messages.indexWhere((m) => m.id == keep);
@@ -339,7 +359,7 @@ final class MailController extends Notifier {
     try {
       final page = await api.mailList(a.id, mailbox: mailbox, query: query, limit: pageSize, pageToken: nextPageToken);
       if (generation != _listGeneration) return;
-      final known = {for (final m in messages) m.id};
+      final known = {for (final m in messages) m.id, ..._pendingIds(a.id)};
       messages = [...messages, for (final m in asList(page['messages'])) if (!known.contains(asText(asMap(m)['id']))) Summary(asMap(m))];
       nextPageToken = asText(page['nextPageToken']);
     } on RpcError catch (e) {
@@ -596,6 +616,7 @@ final class MailController extends Notifier {
     final removes = op == MailOperation.archive || op == MailOperation.trash || op == MailOperation.spam ||
         (mailbox == 'unread' && op == MailOperation.read && !quiet) || (mailbox == 'starred' && op == MailOperation.unstar);
     final readerWasOpen = reader != null && targetIds.contains(reader!.id);
+    final openBefore = reader?.id;
     if (removes) {
       final firstIndex = messages.indexWhere((m) => targetIds.contains(m.id));
       messages = [for (final m in messages) if (!targetIds.contains(m.id)) m];
@@ -634,13 +655,25 @@ final class MailController extends Notifier {
     }
     if (op == MailOperation.read || op == MailOperation.unread) _adjustUnread(a.id, before, targetIds, op);
     notify();
+    final undoable = removes && !quiet && actionDelay > Duration.zero && (op == MailOperation.archive || op == MailOperation.trash || op == MailOperation.spam);
+    if (undoable) {
+      _defer(_PendingAction(a.id, targetIds, view, before, beforeCursor, () => _send(a.id, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes, told: true),
+          readerId: readerWasOpen ? openBefore : null, nextReaderId: reader?.id));
+      tell('done_${op.name}', [targetIds.length], false, true);
+      return true;
+    }
+    return _send(a.id, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes);
+  }
+
+  /// [op] to the server now; a failure puts the rows back (in the same view only).
+  Future<bool> _send(String accountId, MailOperation op, List<String> targetIds, int view, List<Summary> before, int beforeCursor, {required bool quiet, required bool removes, bool told = false}) async {
     try {
-      final result = await api.mailAct(a.id, op, targetIds);
+      final result = await api.mailAct(accountId, op, targetIds);
       final failed = [for (final id in asList(result['failedIds'])) asText(id)];
       if (failed.isNotEmpty) {
         _revert(view, before, beforeCursor, failed);
         tell('action_partly_failed', [failed.length]);
-      } else if (!quiet && removes) {
+      } else if (!quiet && removes && !told) {
         tell('done_${op.name}', [targetIds.length]);
       }
       return failed.isEmpty;
@@ -707,24 +740,129 @@ final class MailController extends Notifier {
   /// Moves the targets out of the inbox into [folder] (IMAP).
   Future<void> moveTo(String folder, {List<String>? ids}) async {
     final a = account;
-    ids ??= targets();
-    if (a == null || ids.isEmpty || !canMove) return;
+    final moving = ids ?? targets();
+    if (a == null || moving.isEmpty || !canMove) return;
     final before = List<Summary>.of(messages);
     final beforeCursor = cursor;
     final view = _view;
-    messages = [for (final m in messages) if (!ids.contains(m.id)) m];
-    checked.removeAll(ids);
+    final readerWasOpen = reader != null && moving.contains(reader!.id);
+    final openBefore = reader?.id;
+    messages = [for (final m in messages) if (!moving.contains(m.id)) m];
+    checked.removeAll(moving);
     cursor = cursor.clamp(0, messages.isEmpty ? 0 : messages.length - 1);
-    if (reader != null && ids.contains(reader!.id)) closeReader();
+    if (reader != null && moving.contains(reader!.id)) closeReader();
+    notify();
+    Future<bool> send({bool told = false}) async {
+      try {
+        await api.imapMove(a.id, moving, folder);
+        if (!told) tell('done_move', [moving.length, folder]);
+        return true;
+      } on RpcError catch (e) {
+        _revert(view, before, beforeCursor, moving);
+        tell('action_failed', [e.message], true);
+        return false;
+      }
+    }
+
+    if (actionDelay > Duration.zero) {
+      _defer(_PendingAction(a.id, moving, view, before, beforeCursor, () => send(told: true), readerId: readerWasOpen ? openBefore : null, nextReaderId: reader?.id));
+      tell('done_move', [moving.length, folder], false, true);
+      return;
+    }
+    await send();
+  }
+
+  // --- Undo (z, the snackbar) -----------------------------------------------------------------
+  Set<String> _pendingIds(String accountId) => {for (final p in [..._pending, ..._executing.keys]) if (p.accountId == accountId) ...p.ids};
+
+  void _defer(_PendingAction p) {
+    _pending.add(p);
+    p.timer = Timer(actionDelay, () => unawaited(_runPending(p)));
+  }
+
+  Future<void> _runPending(_PendingAction p) async {
+    if (!_pending.remove(p)) return;
+    p.timer?.cancel();
+    final call = p.run();
+    _executing[p] = call;
     notify();
     try {
-      await api.imapMove(a.id, ids, folder);
-      tell('done_move', [ids.length, folder]);
-    } on RpcError catch (e) {
-      _revert(view, before, beforeCursor, ids);
-      tell('action_failed', [e.message], true);
+      await call;
+    } finally {
+      _executing.remove(p);
+      notify();
     }
   }
+
+  /// z / the snackbar's Undo: the last waiting action is cancelled (it never reached the server)
+  /// and its rows come back where they were, if that list is still shown (another list loads
+  /// them fresh from the server, where they never left). False: nothing to undo (too late).
+  bool undoLast() {
+    final p = _pending.isEmpty ? null : _pending.removeLast();
+    if (p == null) {
+      tell('undo_none');
+      return false;
+    }
+    p.timer?.cancel();
+    _restore(p);
+    tell('undone', [p.ids.length]);
+    // Another list is shown (account, mailbox or search changed meanwhile): it hid the rows
+    // while they waited; load it again so they show.
+    if (p.view != _view && p.accountId == activeId) unawaited(load(quiet: true));
+    return true;
+  }
+
+  /// Undo's rows back into the list as it is now (rows that came meanwhile stay): each after the
+  /// nearest row that was above it before. The cursor goes to the first; when the reader showed
+  /// one of them (and moved on or closed), it shows that one again.
+  void _restore(_PendingAction p) {
+    if (p.view != _view) {
+      notify();
+      return;
+    }
+    final out = List<Summary>.of(messages);
+    final listed = {for (final m in out) m.id};
+    String? first;
+    for (var i = 0; i < p.before.length; i++) {
+      final m = p.before[i];
+      if (!p.ids.contains(m.id) || listed.contains(m.id)) continue;
+      var at = 0;
+      for (var j = i - 1; j >= 0; j--) {
+        final k = out.indexWhere((x) => x.id == p.before[j].id);
+        if (k >= 0) {
+          at = k + 1;
+          break;
+        }
+      }
+      out.insert(at, m);
+      listed.add(m.id);
+      first ??= m.id;
+    }
+    messages = out;
+    if (first != null) {
+      final back = p.readerId;
+      // The reader showed one of them and still shows what the action left it on (the next
+      // message, or nothing): it shows that one again. Another message opened since stays.
+      if (back != null && listed.contains(back) && reader?.id == p.nextReaderId) {
+        cursor = messages.indexWhere((m) => m.id == back);
+        unawaited(open(back));
+      } else {
+        cursor = messages.indexWhere((m) => m.id == first);
+      }
+    }
+    notify();
+  }
+
+  /// Quitting: every waiting action goes to the server now, and this waits for those already on
+  /// their way. One flush at a time: a second quit waits for the same one.
+  Future<void> flushPending() => _flushing ??= () async {
+        try {
+          final all = List.of(_pending);
+          await Future.wait([for (final p in all) _runPending(p), ..._executing.values]);
+        } finally {
+          _flushing = null;
+        }
+      }();
 
   // --- for the AI ---------------------------------------------------------------------------
   /// A message's view for the AI (`reader.open`, never marks it read).
@@ -1089,6 +1227,12 @@ final class MailController extends Notifier {
   @override
   void dispose() {
     _quietReload?.cancel();
+    // Ending without a quit (tests, a crash): what waits never reaches the server; the messages
+    // simply stay where they were.
+    for (final p in _pending) {
+      p.timer?.cancel();
+    }
+    _pending.clear();
     for (final s in _subscriptions) {
       unawaited(s.cancel());
     }
@@ -1101,4 +1245,19 @@ final class SendProblem implements Exception {
   final String code, detail;
   @override
   String toString() => 'SendProblem($code${detail.isEmpty ? '' : ', $detail'})';
+}
+
+/// An archive, trash, spam or move waiting [MailController.actionDelay] for the server.
+final class _PendingAction {
+  _PendingAction(this.accountId, this.ids, this.view, this.before, this.beforeCursor, this.run, {this.readerId, this.nextReaderId});
+
+  /// The message the reader showed, if the action took it; the one it showed right after.
+  final String? readerId, nextReaderId;
+  final String accountId;
+  final List<String> ids;
+  final int view;
+  final List<Summary> before;
+  final int beforeCursor;
+  final Future<bool> Function() run;
+  Timer? timer;
 }

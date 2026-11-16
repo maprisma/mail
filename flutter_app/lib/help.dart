@@ -15,6 +15,7 @@ List<(String, String)> keyTable() => [
       ('s', tr('Star or unstar')),
       ('v', tr('Move to a folder (IMAP)')),
       ('Shift+I / U', tr('Mark read / unread')),
+      ('z', tr('Undo the last archive, trash, spam or move (within 5 seconds)')),
       ('x, Space', tr('Select or deselect the message')),
       ('Ctrl+A', tr('Select every message loaded, or none')),
       ('Ctrl+click', tr('Select or deselect that message')),

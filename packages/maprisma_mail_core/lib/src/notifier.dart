@@ -23,8 +23,11 @@ abstract class Notifier {
 
 /// Something to tell the user, by code (translated by the UI) with its values.
 final class Notice {
-  Notice(this.serial, this.code, [this.values = const [], this.error = false]);
+  Notice(this.serial, this.code, [this.values = const [], this.error = false, this.undo = false]);
   final int serial;
+
+  /// The snackbar offers Undo (an archive, trash, spam or move that has not reached the server).
+  final bool undo;
   final String code;
   final List<Object?> values;
   final bool error;

@@ -66,6 +66,8 @@ final class MailServices {
       backendRestarted: restarted.stream,
       undoSeconds: s['undo_seconds'] as int,
       checkSeconds: s['check_seconds'] as int,
+      // Archive, trash, spam and move wait this long for Undo (z, the snackbar).
+      actionDelay: const Duration(seconds: 5),
     );
     if (!state.ready) {
       mail.started = true;

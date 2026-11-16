@@ -74,6 +74,8 @@ String noticeText(Notice n) {
     'send_now' => tr('Sending…'),
     'send_undone' => tr('Not sent: the message is back in the editor'),
     'undo_too_late' => tr('Nothing to take back: the message has left'),
+    'undo_none' => tr('Nothing to undo: it has reached the server'),
+    'undone' => n.values.isNotEmpty && n.values.first == 1 ? tr('Undone') : trf('Undone: {0} messages are back', n.values),
     'sent' => tr('Message sent'),
     'send_failed' => trf('The message could not be sent: {0}', [errorText('${n.values.firstOrNull ?? ''}')]),
     _ => n.code,
