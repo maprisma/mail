@@ -53,6 +53,25 @@ void main() {
     await settle(tester);
   });
 
+  testWidgets('Settings › Keep checking … tells the runner (on by default; off: the close button quits)', (tester) async {
+    final keep = <Object?>[];
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('maprisma-mail/window'), (call) async {
+      if (call.method == 'keep') keep.add(call.arguments);
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('maprisma-mail/window'), null));
+    final w = await openWindow(tester);
+    expect(keep, [true], reason: 'told once, on by default');
+    await tester.tap(find.byKey(const ValueKey('nav-settings')));
+    await settle(tester);
+    await Scrollable.ensureVisible(tester.element(find.byKey(const ValueKey('settings-keep-running'))), alignment: .5);
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: find.byKey(const ValueKey('settings-keep-running')), matching: find.byType(Switch)));
+    await settle(tester);
+    expect(keep, [true, false]);
+    expect(w.services.settings.read()['keep_running'], isFalse);
+  });
+
   testWidgets('a first start with --compose opens a new message once the accounts are there', (tester) async {
     await openWindow(tester, words: const ['--compose']);
     await settle(tester);

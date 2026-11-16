@@ -140,6 +140,13 @@ class MailSettingsPage extends StatelessWidget {
                     choices: [for (final s in const [60, 120, 300, 900, 1800]) (s, s == 60 ? tr('Every minute') : trf('Every {0} minutes', [s ~/ 60]))],
                     onChanged: (v) => onSetting('check_seconds', v),
                   ),
+                  SettingsToggle(
+                    key: const ValueKey('settings-keep-running'),
+                    title: tr('Keep checking for mail when the window is closed'),
+                    description: tr('Closing the window only hides it, and Maprisma Mail starts hidden when you log in, so the bar icon shows new mail. Quit Maprisma Mail in the bar icon\'s menu ends it.'),
+                    value: settings['keep_running'] != false,
+                    onChanged: (v) => onSetting('keep_running', v),
+                  ),
                 ],
               ),
               if (services.ai != null) _aiSection(context, services.ai!),

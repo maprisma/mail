@@ -51,8 +51,12 @@ abstract final class AppWindow {
   /// `--compose`, `--check` or `--toggle` while the window was starting).
   static Future<void> ready() => _call('ready');
 
-  /// Mail waits in the outbox: the close button hides instead of quitting.
+  /// Mail waits in the outbox: the close button hides instead of quitting (and `--quit` waits).
   static Future<void> busy(bool value) => _call('busy', value);
+
+  /// Settings › Keep checking for mail when the window is closed: the close button hides the
+  /// window instead of quitting, so the backend goes on checking and the bar icon shows new mail.
+  static Future<void> keep(bool value) => _call('keep', value);
 
   /// The window title ("Maprisma Mail (3)").
   static Future<void> title(String text) => _call('title', text);

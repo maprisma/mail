@@ -234,7 +234,9 @@ void main() {
     await settle(tester);
     expect(find.textContaining('Google (Gmail)'), findsWidgets);
     expect(find.textContaining('Microsoft (Outlook)'), findsWidgets);
-    await tester.ensureVisible(find.byKey(const ValueKey('remove-outlook:me@outlook.com')));
+    // Centred: at the page's lower edge the row would be under the window's edge.
+    await Scrollable.ensureVisible(tester.element(find.byKey(const ValueKey('remove-outlook:me@outlook.com'))), alignment: .5);
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('remove-outlook:me@outlook.com')));
     await settle(tester);
     expect(find.text('Also sign out: delete the saved sign-in from the keyring'), findsOneWidget);

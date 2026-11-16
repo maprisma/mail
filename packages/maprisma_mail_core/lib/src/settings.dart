@@ -14,6 +14,8 @@ const settingDefaults = <String, Object?>{
   'reader_mode': 'reading',
   'undo_seconds': 10,
   'check_seconds': 120,
+  // The close button hides the window; the backend keeps checking, the bar icon shows new mail.
+  'keep_running': true,
   'ai_accounts': <String, Object?>{},
   'ai_tone': 'mine',
   'ai_debug_log': false,
@@ -42,6 +44,7 @@ final class SettingsStore {
         'reader_mode' => v is String && const {'reading', 'original', 'plain'}.contains(v),
         'undo_seconds' => v is int && v >= 0 && v <= 60,
         'check_seconds' => v is int && v >= 30 && v <= 3600,
+        'keep_running' => v is bool,
         'window_size' => v is List && v.length == 2 && v.every((x) => x is int && x > 0 && x <= 20000),
         // Hyprland: the window's place [x, y] (layout pixels, may be negative), saved when it moved.
         'window_position' => v is List && v.length == 2 && v.every((x) => x is int && x.abs() <= 100000),

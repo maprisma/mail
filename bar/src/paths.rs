@@ -36,6 +36,26 @@ impl Paths {
         self.runtime.as_ref().map(|r| r.join("state.json"))
     }
 
+    /// Settings › Keep checking for mail when the window is closed (on when missing or broken).
+    pub fn keep_running(&self) -> bool {
+        std::fs::read_to_string(self.settings())
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+            .and_then(|v| v.get("keep_running").and_then(|k| k.as_bool()))
+            .unwrap_or(true)
+    }
+
+    /// Mail has accounts (the backend's accounts.json in Mail's own folder).
+    pub fn has_accounts(&self) -> bool {
+        self.config.join("omamail/accounts.json").is_file()
+    }
+
+    /// The bar starts Mail hidden (once, when the bar starts at login): it is not running, it is
+    /// set to keep checking in the background, and there is an account to check.
+    pub fn start_in_background(&self, status: &crate::state::Status) -> bool {
+        !status.running && self.keep_running() && self.has_accounts()
+    }
+
     /// The language setting (`auto` when missing or broken).
     pub fn language(&self) -> String {
         std::fs::read_to_string(self.settings())
@@ -74,6 +94,16 @@ mod tests {
         assert_eq!(p.language(), "nl");
         std::fs::write(p.settings(), "{broken").unwrap();
         assert_eq!(p.language(), "auto");
+        assert!(p.keep_running(), "on when broken");
+        let closed = crate::state::Status::default();
+        assert!(!p.start_in_background(&closed), "no account yet");
+        std::fs::create_dir_all(dir.join("omamail")).unwrap();
+        std::fs::write(dir.join("omamail/accounts.json"), "{}").unwrap();
+        assert!(p.start_in_background(&closed));
+        assert!(!p.start_in_background(&crate::state::Status { running: true, ..closed.clone() }), "already running");
+        std::fs::write(p.settings(), r#"{"keep_running": false}"#).unwrap();
+        assert!(!p.keep_running());
+        assert!(!p.start_in_background(&closed), "switched off");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
