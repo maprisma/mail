@@ -148,7 +148,7 @@ final class Draft {
   final List<DraftAttachment> attachments;
 
   /// All attachments together, in bytes.
-  int get attachmentBytes => attachments.fold(0, (n, a) => n + a.size);
+  int get attachmentBytes => attachments.fold<int>(0, (n, a) => n + a.size);
 
   bool get hasRecipients => '$to$cc$bcc'.trim().isNotEmpty;
   bool get isEmpty => '$to$cc$bcc$subject${body.trim()}'.isEmpty && attachments.isEmpty;

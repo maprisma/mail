@@ -85,6 +85,12 @@ class DraftSession extends ChangeNotifier {
   Future<bool> send(MailController mail) {
     final running = inFlight;
     if (running != null) return running;
+    if (attaching) {
+      // The files being read in would be missing from the mail.
+      problem = tr('Wait until the files are attached.');
+      changed();
+      return Future.value(false);
+    }
     sending = true;
     problem = '';
     changed();
@@ -199,6 +205,11 @@ class ComposerState extends State<Composer> {
 
   void send() {
     if (session.sending) return;
+    if (session.attaching) {
+      session.problem = tr('Wait until the files are attached.');
+      session.changed();
+      return;
+    }
     if (session.ai.diff != null) {
       session.problem = tr('Decide the AI changes first: Tab takes one, Esc keeps your text.');
       session.changed();
@@ -450,6 +461,7 @@ class ComposerState extends State<Composer> {
       await widget.mail.attachFiles(session.attachments, local);
     } finally {
       session.attaching = false;
+      if (session.problem == tr('Wait until the files are attached.')) session.problem = '';
       session.changed();
     }
   }
@@ -634,7 +646,7 @@ class ComposerState extends State<Composer> {
               TextButton(key: const ValueKey('compose-discard'), onPressed: sending ? null : widget.onClose, child: Text(tr('Discard'))),
               FilledButton.icon(
                 key: const ValueKey('compose-send'),
-                onPressed: sending ? null : send,
+                onPressed: sending || session.attaching ? null : send,
                 icon: sending ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.send, size: 18),
                 label: Text(tr('Send')),
               ),

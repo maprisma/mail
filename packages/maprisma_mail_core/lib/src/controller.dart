@@ -701,10 +701,11 @@ final class MailController extends Notifier {
 
   /// [op] to the server now; a failure puts the rows back (in the same view only).
   Future<bool> _send(String accountId, MailOperation op, List<String> targetIds, int view, List<Summary> before, int beforeCursor, {required bool quiet, required bool removes, bool told = false, _UnreadHold? hold}) async {
+    hold?.phase = _HoldPhase.sending;
     try {
       final result = await api.mailAct(accountId, op, targetIds);
       final failed = [for (final id in asList(result['failedIds'])) asText(id)];
-      _releaseUnread(hold, back: failed);
+      _settleUnread(hold, back: failed);
       if (failed.isNotEmpty) {
         _revert(view, before, beforeCursor, failed);
         tell('action_partly_failed', [failed.length]);
@@ -713,7 +714,7 @@ final class MailController extends Notifier {
       }
       return failed.isEmpty;
     } on RpcError catch (e) {
-      _releaseUnread(hold, back: targetIds);
+      _settleUnread(hold, back: targetIds, done: false);
       _revert(view, before, beforeCursor, targetIds);
       if (!quiet || e.message != 'mail_mailbox_unavailable') tell('action_failed', [e.message], true);
       return false;
@@ -731,9 +732,6 @@ final class MailController extends Notifier {
     if (delta != 0 && unread.containsKey(accountId)) unread[accountId] = (unread[accountId]! + delta).clamp(0, 1 << 30);
   }
 
-  /// Unread rows taken out of [accountId]'s inbox and not yet confirmed gone by the server.
-  int _held(String accountId) => _unreadHolds.where((h) => h.accountId == accountId).fold(0, (n, h) => n + h.ids.length);
-
   /// The unread rows among [ids] leave the unread count now, not at the next check (which may
   /// come minutes later). Only the inbox and unread lists: those rows are the count's.
   _UnreadHold? _holdUnread(String accountId, List<Summary> before, List<String> ids) {
@@ -746,12 +744,19 @@ final class MailController extends Notifier {
     return hold;
   }
 
-  /// [hold] ends: its rows in [back] count again (Undo, a failure); a check then gets the real
-  /// count from the server.
-  void _releaseUnread(_UnreadHold? hold, {Iterable<String> back = const []}) {
-    if (hold == null || !_unreadHolds.remove(hold)) return;
-    final n = back.where(hold.ids.contains).toSet().length;
-    if (n > 0 && unread.containsKey(hold.accountId)) unread[hold.accountId] = unread[hold.accountId]! + n;
+  /// The server answered for [hold]: its rows in [back] count again (a failure, Undo). [done]: the
+  /// rest went; a check that surely started after that confirms the count (see [_applyCheck]).
+  void _settleUnread(_UnreadHold? hold, {Iterable<String> back = const [], bool done = true}) {
+    if (hold == null || !_unreadHolds.contains(hold)) return;
+    final returning = {for (final id in back) if (hold.ids.contains(id)) id};
+    hold.ids.removeAll(returning);
+    if (returning.isNotEmpty && unread.containsKey(hold.accountId)) unread[hold.accountId] = unread[hold.accountId]! + returning.length;
+    if (!done || hold.ids.isEmpty) {
+      _unreadHolds.remove(hold);
+    } else {
+      hold.phase = _HoldPhase.confirming;
+      hold.settledAt = DateTime.now();
+    }
     unawaited(api.mailCheck(hold.accountId).catchError((_) {}));
     notify();
   }
@@ -815,13 +820,14 @@ final class MailController extends Notifier {
     final hold = _holdUnread(a.id, before, moving);
     notify();
     Future<bool> send({bool told = false}) async {
+      hold?.phase = _HoldPhase.sending;
       try {
         await api.imapMove(a.id, moving, folder);
-        _releaseUnread(hold);
+        _settleUnread(hold);
         if (!told) tell('done_move', [moving.length, folder]);
         return true;
       } on RpcError catch (e) {
-        _releaseUnread(hold, back: moving);
+        _settleUnread(hold, back: moving, done: false);
         _revert(view, before, beforeCursor, moving);
         tell('action_failed', [e.message], true);
         return false;
@@ -868,7 +874,7 @@ final class MailController extends Notifier {
       return false;
     }
     p.timer?.cancel();
-    _releaseUnread(p.hold, back: p.hold?.ids ?? const <String>{});
+    _settleUnread(p.hold, back: List.of(p.hold?.ids ?? const <String>{}), done: false);
     _restore(p);
     tell('undone', [p.ids.length]);
     // Another list is shown (account, mailbox or search changed meanwhile): it hid the rows
@@ -1047,7 +1053,7 @@ final class MailController extends Notifier {
       final name = path.split('/').last;
       try {
         final file = DraftAttachment.fromRead(await api.attachmentRead(path));
-        if (into.fold(0, (n, a) => n + a.size) + file.size > maxAttachmentBytes) {
+        if (into.fold<int>(0, (n, a) => n + a.size) + file.size > maxAttachmentBytes) {
           tell('attachments_too_large', [name, maxAttachmentBytes ~/ (1024 * 1024)], true);
           continue;
         }
@@ -1382,9 +1388,34 @@ final class MailController extends Notifier {
     } else {
       checkErrors.remove(id);
       final count = snapshot['estimate'] ?? snapshot['count'];
-      if (count is int && (snapshot['checkedAt'] is! int || (snapshot['checkedAt'] as int) > 0)) unread[id] = max(0, count - _held(id));
+      if (count is int && (snapshot['checkedAt'] is! int || (snapshot['checkedAt'] as int) > 0)) unread[id] = _countWithHolds(id, count);
     }
     notify();
+  }
+
+  /// [count] from a check of [accountId] with the rows actions took out:
+  /// - waiting for their Undo time: the server still has them, so they come off [count];
+  /// - on their way, or done before this check (which may have started before, omamail ignores
+  ///   mail.check while one runs): [count] may or may not hold them, so the count shown only
+  ///   goes down; such a hold asks for one more check, which surely starts after it;
+  /// - done, and this is that next check: confirmed, [count] is right.
+  int _countWithHolds(String accountId, int count) {
+    final now = DateTime.now();
+    _unreadHolds.removeWhere((h) =>
+        h.accountId == accountId && h.phase == _HoldPhase.confirming && (h.checksSince > 0 || now.difference(h.settledAt!) > const Duration(minutes: 1)));
+    final holds = [for (final h in _unreadHolds) if (h.accountId == accountId) h];
+    int value = count - holds.where((h) => h.phase == _HoldPhase.waiting).fold<int>(0, (n, h) => n + h.ids.length);
+    final shown = unread[accountId];
+    if (shown != null && holds.any((h) => h.phase != _HoldPhase.waiting)) value = min(value, shown);
+    var again = false;
+    for (final h in holds) {
+      if (h.phase == _HoldPhase.confirming) {
+        h.checksSince++;
+        again = true;
+      }
+    }
+    if (again) unawaited(api.mailCheck(accountId).catchError((_) {}));
+    return max(0, value);
   }
 
   /// Unread in all accounts (the window title and the bar icon).
@@ -1440,4 +1471,12 @@ final class _UnreadHold {
   _UnreadHold(this.accountId, this.ids);
   final String accountId;
   final Set<String> ids;
+  _HoldPhase phase = _HoldPhase.waiting;
+
+  /// When the server took it, and the checks that came since.
+  DateTime? settledAt;
+  int checksSince = 0;
 }
+
+/// Waiting for its Undo time; on its way to the server; done, waiting for a check that confirms it.
+enum _HoldPhase { waiting, sending, confirming }

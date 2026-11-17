@@ -357,13 +357,23 @@ void main() {
       await Future<void>.delayed(delay * 2);
       expect(c.unread[acc], 1);
       expect(fake.calls, contains('mail.check'), reason: 'the server is asked for the real count');
-      fake.notify('mail.updated', {'accountId': acc, 'estimate': 1, 'checkedAt': 6, 'error': ''});
+      // The first check after the server took it may have started before (omamail ignores
+      // mail.check while one runs): it still counts the row, the count stays down.
+      final asked = fake.calls.where((m) => m == 'mail.check').length;
+      fake.notify('mail.updated', {'accountId': acc, 'estimate': 2, 'checkedAt': 6, 'error': ''});
+      await settle();
+      expect(c.unread[acc], 1, reason: 'a stale check never brings it back');
+      expect(fake.calls.where((m) => m == 'mail.check').length, asked + 1, reason: 'one more check, surely started after it');
+      fake.notify('mail.updated', {'accountId': acc, 'estimate': 1, 'checkedAt': 7, 'error': ''});
       await settle();
       expect(c.unread[acc], 1, reason: 'confirmed: not taken out twice');
+      fake.notify('mail.updated', {'accountId': acc, 'estimate': 3, 'checkedAt': 8, 'error': ''});
+      await settle();
+      expect(c.unread[acc], 3, reason: 'the hold is gone: new mail counts');
       c.actionDelay = Duration.zero;
       fake.failing['mail.act'] = 'mail_action_failed';
       expect(await c.act(MailOperation.trash, ids: [unreadIds.last]), isFalse);
-      expect(c.unread[acc], 1);
+      expect(c.unread[acc], 3, reason: 'the failure put it back');
     });
 
     test('flushPending sends every waiting action now (quitting)', () async {

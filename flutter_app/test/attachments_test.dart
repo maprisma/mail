@@ -59,6 +59,20 @@ void main() {
     await settle(tester);
     expect(find.text('notes.txt'), findsOneWidget);
     expect(find.byKey(const ValueKey('compose-attach')), findsOneWidget);
+    state.session.attaching = true;
+    state.session.changed();
+    await tester.pump();
+    // The paperclip's spinner turns: pump, never settle.
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.controlLeft);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pump();
+    expect(find.text('Wait until the files are attached.'), findsOneWidget);
+    expect(w.fake.lastComposed, isEmpty, reason: 'nothing sent while files are read in');
+    state.session.attaching = false;
+    state.session.changed();
+    await tester.pump();
     await tester.enterText(find.byKey(const ValueKey('compose-to')), 'ada@example.org');
     await key(tester, LogicalKeyboardKey.enter, ctrl: true);
     final sent = asList(w.fake.lastComposed['attachments']);
