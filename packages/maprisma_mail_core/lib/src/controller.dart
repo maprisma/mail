@@ -99,6 +99,10 @@ final class MailController extends Notifier {
 
   final _pending = <_PendingAction>[];
 
+  /// Unread inbox rows that an archive, trash, spam or move took out of the list and the server
+  /// has not confirmed gone yet: they no longer count (the badge, the title, the bar icon).
+  final _unreadHolds = <_UnreadHold>[];
+
   /// Actions whose wait is over and whose call runs: their rows stay hidden until it answers.
   final _executing = <_PendingAction, Future<bool>>{};
 
@@ -309,6 +313,7 @@ final class MailController extends Notifier {
     estimate = 0;
     cursor = 0;
     checked.clear();
+    _anchor = null;
     reader = null;
     listError = '';
     _listGeneration++;
@@ -401,6 +406,7 @@ final class MailController extends Notifier {
     final next = (cursor + delta).clamp(0, messages.length - 1);
     final changed = next != cursor;
     cursor = next;
+    _anchor = null;
     notify();
     if ((open ?? reader != null) && (changed || reader?.id != messages[cursor].id)) await this.open(messages[cursor].id);
     if (cursor >= messages.length - 5 && nextPageToken.isNotEmpty) unawaited(loadMore());
@@ -409,24 +415,32 @@ final class MailController extends Notifier {
   void setCursor(int index) {
     if (index < 0 || index >= messages.length) return;
     cursor = index;
+    _anchor = null;
     notify();
   }
 
-  /// x / Space: checks or unchecks the cursor's row.
+  /// Where the next Shift+click range starts: the row last ticked by Ctrl+click, x or a range
+  /// (as in a file manager). Moving the cursor (a plain click, j/k) clears it: then the range
+  /// starts at the cursor.
+  String? _anchor;
+
+  /// x / Space: checks or unchecks the cursor's row; Ctrl+click: [id]'s row.
   void toggleCheck([String? id]) {
     final target = id ?? current?.id;
     if (target == null) return;
     if (!checked.remove(target)) checked.add(target);
+    _anchor = target;
     notify();
   }
 
-  /// Shift+click (omamail's toggleRange): the rows from the cursor to [id] take [id]'s next
-  /// state (all checked, or all cleared when [id] was checked); the cursor moves to [id] so the
-  /// next stretch starts there.
+  /// Shift+click (omamail's toggleRange): the rows from the anchor (the row last ticked, else the
+  /// cursor) to [id] take [id]'s next state (all checked, or all cleared when [id] was checked);
+  /// the cursor and the anchor move to [id] so the next stretch starts there.
   void checkRange(String id) {
     final to = messages.indexWhere((m) => m.id == id);
     if (to < 0) return;
-    final from = messages.isEmpty ? to : cursor.clamp(0, messages.length - 1);
+    final anchored = _anchor == null ? -1 : messages.indexWhere((m) => m.id == _anchor);
+    final from = anchored >= 0 ? anchored : (messages.isEmpty ? to : cursor.clamp(0, messages.length - 1));
     final range = [for (var i = min(from, to); i <= max(from, to); i++) messages[i].id];
     if (checked.contains(id)) {
       checked.removeAll(range);
@@ -434,6 +448,7 @@ final class MailController extends Notifier {
       checked.addAll(range);
     }
     cursor = to;
+    _anchor = id;
     notify();
   }
 
@@ -654,22 +669,24 @@ final class MailController extends Notifier {
       }
     }
     if (op == MailOperation.read || op == MailOperation.unread) _adjustUnread(a.id, before, targetIds, op);
+    final hold = op == MailOperation.archive || op == MailOperation.trash || op == MailOperation.spam ? _holdUnread(a.id, before, targetIds) : null;
     notify();
     final undoable = removes && !quiet && actionDelay > Duration.zero && (op == MailOperation.archive || op == MailOperation.trash || op == MailOperation.spam);
     if (undoable) {
-      _defer(_PendingAction(a.id, targetIds, view, before, beforeCursor, () => _send(a.id, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes, told: true),
-          readerId: readerWasOpen ? openBefore : null, nextReaderId: reader?.id));
+      _defer(_PendingAction(a.id, targetIds, view, before, beforeCursor, () => _send(a.id, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes, told: true, hold: hold),
+          readerId: readerWasOpen ? openBefore : null, nextReaderId: reader?.id, hold: hold));
       tell('done_${op.name}', [targetIds.length], false, true);
       return true;
     }
-    return _send(a.id, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes);
+    return _send(a.id, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes, hold: hold);
   }
 
   /// [op] to the server now; a failure puts the rows back (in the same view only).
-  Future<bool> _send(String accountId, MailOperation op, List<String> targetIds, int view, List<Summary> before, int beforeCursor, {required bool quiet, required bool removes, bool told = false}) async {
+  Future<bool> _send(String accountId, MailOperation op, List<String> targetIds, int view, List<Summary> before, int beforeCursor, {required bool quiet, required bool removes, bool told = false, _UnreadHold? hold}) async {
     try {
       final result = await api.mailAct(accountId, op, targetIds);
       final failed = [for (final id in asList(result['failedIds'])) asText(id)];
+      _releaseUnread(hold, back: failed);
       if (failed.isNotEmpty) {
         _revert(view, before, beforeCursor, failed);
         tell('action_partly_failed', [failed.length]);
@@ -678,6 +695,7 @@ final class MailController extends Notifier {
       }
       return failed.isEmpty;
     } on RpcError catch (e) {
+      _releaseUnread(hold, back: targetIds);
       _revert(view, before, beforeCursor, targetIds);
       if (!quiet || e.message != 'mail_mailbox_unavailable') tell('action_failed', [e.message], true);
       return false;
@@ -693,6 +711,31 @@ final class MailController extends Notifier {
       if (op == MailOperation.unread && !m.unread) delta++;
     }
     if (delta != 0 && unread.containsKey(accountId)) unread[accountId] = (unread[accountId]! + delta).clamp(0, 1 << 30);
+  }
+
+  /// Unread rows taken out of [accountId]'s inbox and not yet confirmed gone by the server.
+  int _held(String accountId) => _unreadHolds.where((h) => h.accountId == accountId).fold(0, (n, h) => n + h.ids.length);
+
+  /// The unread rows among [ids] leave the unread count now, not at the next check (which may
+  /// come minutes later). Only the inbox and unread lists: those rows are the count's.
+  _UnreadHold? _holdUnread(String accountId, List<Summary> before, List<String> ids) {
+    if (mailbox != 'inbox' && mailbox != 'unread') return null;
+    final out = {for (final m in before) if (m.unread && ids.contains(m.id)) m.id};
+    if (out.isEmpty) return null;
+    final hold = _UnreadHold(accountId, out);
+    _unreadHolds.add(hold);
+    if (unread.containsKey(accountId)) unread[accountId] = max(0, unread[accountId]! - out.length);
+    return hold;
+  }
+
+  /// [hold] ends: its rows in [back] count again (Undo, a failure); a check then gets the real
+  /// count from the server.
+  void _releaseUnread(_UnreadHold? hold, {Iterable<String> back = const []}) {
+    if (hold == null || !_unreadHolds.remove(hold)) return;
+    final n = back.where(hold.ids.contains).toSet().length;
+    if (n > 0 && unread.containsKey(hold.accountId)) unread[hold.accountId] = unread[hold.accountId]! + n;
+    unawaited(api.mailCheck(hold.accountId).catchError((_) {}));
+    notify();
   }
 
   /// Puts the rows of a failed action back — only into the list it started in ([view]). After a
@@ -751,13 +794,16 @@ final class MailController extends Notifier {
     checked.removeAll(moving);
     cursor = cursor.clamp(0, messages.isEmpty ? 0 : messages.length - 1);
     if (reader != null && moving.contains(reader!.id)) closeReader();
+    final hold = _holdUnread(a.id, before, moving);
     notify();
     Future<bool> send({bool told = false}) async {
       try {
         await api.imapMove(a.id, moving, folder);
+        _releaseUnread(hold);
         if (!told) tell('done_move', [moving.length, folder]);
         return true;
       } on RpcError catch (e) {
+        _releaseUnread(hold, back: moving);
         _revert(view, before, beforeCursor, moving);
         tell('action_failed', [e.message], true);
         return false;
@@ -765,7 +811,7 @@ final class MailController extends Notifier {
     }
 
     if (actionDelay > Duration.zero) {
-      _defer(_PendingAction(a.id, moving, view, before, beforeCursor, () => send(told: true), readerId: readerWasOpen ? openBefore : null, nextReaderId: reader?.id));
+      _defer(_PendingAction(a.id, moving, view, before, beforeCursor, () => send(told: true), readerId: readerWasOpen ? openBefore : null, nextReaderId: reader?.id, hold: hold));
       tell('done_move', [moving.length, folder], false, true);
       return;
     }
@@ -804,6 +850,7 @@ final class MailController extends Notifier {
       return false;
     }
     p.timer?.cancel();
+    _releaseUnread(p.hold, back: p.hold?.ids ?? const <String>{});
     _restore(p);
     tell('undone', [p.ids.length]);
     // Another list is shown (account, mailbox or search changed meanwhile): it hid the rows
@@ -1212,7 +1259,7 @@ final class MailController extends Notifier {
     } else {
       checkErrors.remove(id);
       final count = snapshot['estimate'] ?? snapshot['count'];
-      if (count is int && (snapshot['checkedAt'] is! int || (snapshot['checkedAt'] as int) > 0)) unread[id] = count;
+      if (count is int && (snapshot['checkedAt'] is! int || (snapshot['checkedAt'] as int) > 0)) unread[id] = max(0, count - _held(id));
     }
     notify();
   }
@@ -1249,7 +1296,10 @@ final class SendProblem implements Exception {
 
 /// An archive, trash, spam or move waiting [MailController.actionDelay] for the server.
 final class _PendingAction {
-  _PendingAction(this.accountId, this.ids, this.view, this.before, this.beforeCursor, this.run, {this.readerId, this.nextReaderId});
+  _PendingAction(this.accountId, this.ids, this.view, this.before, this.beforeCursor, this.run, {this.readerId, this.nextReaderId, this.hold});
+
+  /// Its unread rows, out of the count while it waits (Undo puts them back).
+  final _UnreadHold? hold;
 
   /// The message the reader showed, if the action took it; the one it showed right after.
   final String? readerId, nextReaderId;
@@ -1260,4 +1310,11 @@ final class _PendingAction {
   final int beforeCursor;
   final Future<bool> Function() run;
   Timer? timer;
+}
+
+/// Unread rows an action took out of an account's count until the server confirms them gone.
+final class _UnreadHold {
+  _UnreadHold(this.accountId, this.ids);
+  final String accountId;
+  final Set<String> ids;
 }

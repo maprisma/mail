@@ -199,6 +199,22 @@ void main() {
     if (read.isNotEmpty) expect(c.readFor(read), MailOperation.unread);
   });
 
+  test('Shift+click starts at the row last ticked (Ctrl+click, x), else at the cursor', () async {
+    final (c, _) = await started();
+    final ids = [for (final m in c.messages) m.id];
+    c.setCursor(0);
+    c.toggleCheck(ids[2]); // Ctrl+click: the cursor stays on row 0
+    c.checkRange(ids[4]);
+    expect(c.checked, {ids[2], ids[3], ids[4]}, reason: 'from the ticked row, not from the cursor');
+    c.toggleCheck(ids[1]);
+    c.checkRange(ids[0]);
+    expect(c.checked, {ids[0], ids[1], ids[2], ids[3], ids[4]});
+    c.checked.clear();
+    c.setCursor(3); // a plain click: the range starts at the cursor again
+    c.checkRange(ids[1]);
+    expect(c.checked, {ids[1], ids[2], ids[3]});
+  });
+
   test('the start reads every account\'s outbox before it says started (Quit waits for it)', () async {
     final (c, fake) = await started();
     final firstOutbox = fake.calls.indexOf('outbox.snapshot');
@@ -260,6 +276,36 @@ void main() {
       expect(folder(fake, 'archive'), [ids[1]], reason: 'the earlier action was not undone and goes now');
       expect(folder(fake, 'trash'), isEmpty);
       c.dispose();
+    });
+
+    test('an unread row trashed or archived leaves the unread count at once; Undo and failures put it back', () async {
+      final (c, fake) = await started();
+      c.actionDelay = delay;
+      const acc = 'imap:me@example.org';
+      expect(c.unread[acc], 2);
+      final unreadIds = [for (final m in c.messages) if (m.unread) m.id];
+      final readId = c.messages.firstWhere((m) => !m.unread).id;
+      await c.act(MailOperation.trash, ids: [unreadIds.first, readId]);
+      expect(c.unread[acc], 1, reason: 'only the unread row counts');
+      // A check that ran before the server moved it still counts it: it stays out.
+      fake.notify('mail.updated', {'accountId': acc, 'estimate': 2, 'checkedAt': 5, 'error': ''});
+      await settle();
+      expect(c.unread[acc], 1);
+      expect(c.undoLast(), isTrue);
+      expect(c.unread[acc], 2);
+      fake.calls.clear();
+      await c.act(MailOperation.archive, ids: [unreadIds.first]);
+      expect(c.unread[acc], 1);
+      await Future<void>.delayed(delay * 2);
+      expect(c.unread[acc], 1);
+      expect(fake.calls, contains('mail.check'), reason: 'the server is asked for the real count');
+      fake.notify('mail.updated', {'accountId': acc, 'estimate': 1, 'checkedAt': 6, 'error': ''});
+      await settle();
+      expect(c.unread[acc], 1, reason: 'confirmed: not taken out twice');
+      c.actionDelay = Duration.zero;
+      fake.failing['mail.act'] = 'mail_action_failed';
+      expect(await c.act(MailOperation.trash, ids: [unreadIds.last]), isFalse);
+      expect(c.unread[acc], 1);
     });
 
     test('flushPending sends every waiting action now (quitting)', () async {
