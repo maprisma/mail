@@ -132,7 +132,9 @@ final class Draft {
     this.threadId = '',
     this.kind = DraftKind.fresh,
     String? localId,
-  }) : localId = localId ?? 'draft-${DateTime.now().microsecondsSinceEpoch}-${_draftSerial++}';
+    List<DraftAttachment>? attachments,
+  })  : localId = localId ?? 'draft-${DateTime.now().microsecondsSinceEpoch}-${_draftSerial++}',
+        attachments = attachments ?? [];
   static int _draftSerial = 0;
 
   /// This message's identity while it is being written: a send that failed uncertainly is
@@ -142,13 +144,42 @@ final class Draft {
   String to, cc, bcc, subject, body, inReplyTo, references, threadId;
   final DraftKind kind;
 
-  bool get hasRecipients => '$to$cc$bcc'.trim().isNotEmpty;
-  bool get isEmpty => '$to$cc$bcc$subject${body.trim()}'.isEmpty;
+  /// The files going out with it (a forward starts with the original's).
+  final List<DraftAttachment> attachments;
 
-  Draft copy() => Draft(accountId: accountId, to: to, cc: cc, bcc: bcc, subject: subject, body: body, inReplyTo: inReplyTo, references: references, threadId: threadId, kind: kind, localId: localId);
+  /// All attachments together, in bytes.
+  int get attachmentBytes => attachments.fold<int>(0, (n, a) => n + a.size);
+
+  bool get hasRecipients => '$to$cc$bcc'.trim().isNotEmpty;
+  bool get isEmpty => '$to$cc$bcc$subject${body.trim()}'.isEmpty && attachments.isEmpty;
+
+  Draft copy() => Draft(
+      accountId: accountId, to: to, cc: cc, bcc: bcc, subject: subject, body: body, inReplyTo: inReplyTo, references: references, threadId: threadId, kind: kind, localId: localId, attachments: List.of(attachments));
 
   /// What the outgoing message is made of (two drafts with the same one compose the same mail).
-  String get fingerprint => [accountId, to.trim(), cc.trim(), bcc.trim(), subject, body, inReplyTo, references, threadId].join('\u0000');
+  String get fingerprint => [accountId, to.trim(), cc.trim(), bcc.trim(), subject, body, inReplyTo, references, threadId, for (final a in attachments) a.key].join('\u0000');
+}
+
+/// A file going out with a draft: its bytes as base64, the shape `message.compose` takes.
+final class DraftAttachment {
+  const DraftAttachment({required this.filename, required this.mimeType, required this.size, required this.data});
+
+  /// From `attachment.read` (a file the user picked or dropped).
+  factory DraftAttachment.fromRead(Map<String, dynamic> m) => DraftAttachment(
+        filename: asText(m['filename']).isEmpty ? 'attachment' : asText(m['filename']),
+        mimeType: asText(m['mimeType']).isEmpty ? 'application/octet-stream' : asText(m['mimeType']),
+        size: m['size'] is int ? m['size'] as int : 0,
+        data: asText(m['data']),
+      );
+
+  final String filename, mimeType;
+  final int size;
+  final String data;
+
+  /// Tells two attachments apart in a draft's fingerprint (same name and size, other bytes).
+  String get key => '$filename:$size:${data.length}:${data.hashCode}';
+
+  Map<String, Object?> toPayload() => {'filename': filename, 'mimeType': mimeType, 'size': size, 'data': data};
 }
 
 enum DraftKind { fresh, reply, replyAll, forward }

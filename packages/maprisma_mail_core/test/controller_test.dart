@@ -199,12 +199,86 @@ void main() {
     if (read.isNotEmpty) expect(c.readFor(read), MailOperation.unread);
   });
 
+  test('Shift+click starts at the row last ticked (Ctrl+click, x), else at the cursor', () async {
+    final (c, _) = await started();
+    final ids = [for (final m in c.messages) m.id];
+    c.setCursor(0);
+    c.toggleCheck(ids[2]); // Ctrl+click: the cursor stays on row 0
+    c.checkRange(ids[4]);
+    expect(c.checked, {ids[2], ids[3], ids[4]}, reason: 'from the ticked row, not from the cursor');
+    c.toggleCheck(ids[1]);
+    c.checkRange(ids[0]);
+    expect(c.checked, {ids[0], ids[1], ids[2], ids[3], ids[4]});
+    c.checked.clear();
+    c.setCursor(3); // a plain click: the range starts at the cursor again
+    c.checkRange(ids[1]);
+    expect(c.checked, {ids[1], ids[2], ids[3]});
+  });
+
   test('the start reads every account\'s outbox before it says started (Quit waits for it)', () async {
     final (c, fake) = await started();
     final firstOutbox = fake.calls.indexOf('outbox.snapshot');
     expect(firstOutbox, greaterThan(fake.calls.indexOf('accounts.list')));
     expect(fake.calls.where((m) => m == 'outbox.snapshot').length, greaterThanOrEqualTo(c.accounts.length));
     expect(firstOutbox, lessThan(fake.calls.indexOf('mail.watch')), reason: 'before the watches, i.e. before started');
+  });
+
+  group('attachments', () {
+    Future<(MailController, FakeMailBackend, List<String>)> withFiles() async {
+      final fake = demoBackend();
+      fake.folders['imap:me@example.org']!['inbox']!.insert(
+          0, FakeMessage(id: '9:INBOX', subject: 'Invoice', fromName: 'Shop', fromEmail: 'shop@example.org', body: 'Attached.', files: {'invoice.pdf': utf8.encode('%PDF-1.7 bill'), 'page.html': utf8.encode('<html>')}));
+      final opened = <String>[];
+      final c = MailController(api: MailApi(fake), notifications: fake.notifications, openExternal: (p) async => opened.add(p));
+      await c.start();
+      await c.open('9:INBOX');
+      return (c, fake, opened);
+    }
+
+    test('open hands the stored file to the desktop; save goes to Downloads, never over a file; active content only saves', () async {
+      final (c, fake, opened) = await withFiles();
+      expect(c.reader!.attachments.map((a) => a['filename']), ['invoice.pdf', 'page.html']);
+      final pdf = c.reader!.attachments.first;
+      final path = await c.openAttachment(pdf);
+      expect(opened, [path]);
+      expect(utf8.decode(fake.stored[path]!), '%PDF-1.7 bill');
+      expect(c.notice!.code, 'attachment_opening');
+      expect(await c.saveAttachment(pdf), '/home/me/Downloads/invoice.pdf');
+      expect(await c.saveAttachment(pdf), '/home/me/Downloads/invoice (2).pdf');
+      expect(c.notice!.code, 'attachment_saved');
+      expect(c.notice!.values, ['invoice (2).pdf', '/home/me/Downloads']);
+      expect(await c.openAttachment(c.reader!.attachments.last), isNull);
+      expect(c.notice!.code, 'attachment_open_refused');
+      expect(opened, hasLength(1));
+      expect(c.busyAttachments, isEmpty);
+    });
+
+    test('attached files go out with the mail; too much together is refused', () async {
+      final (c, fake, _) = await withFiles();
+      fake.localFiles['/home/me/notes.txt'] = utf8.encode('notes');
+      fake.localFiles['/home/me/big.bin'] = List.filled(MailController.maxAttachmentBytes, 0);
+      final draft = Draft(accountId: c.activeId, to: 'ada@example.org', subject: 'Files', body: 'Here');
+      expect(await c.attachFiles(draft.attachments, ['/home/me/notes.txt', '/home/me/missing.txt']), 1);
+      expect(c.notice!.code, 'attach_failed');
+      expect(await c.attachFiles(draft.attachments, ['/home/me/big.bin']), 0);
+      expect(c.notice!.code, 'attachments_too_large');
+      expect(draft.attachments.map((a) => a.filename), ['notes.txt']);
+      expect(Draft(accountId: c.activeId, attachments: [draft.attachments.first]).isEmpty, isFalse);
+      await c.send(draft);
+      final sent = asList(fake.lastComposed['attachments']);
+      expect(sent, hasLength(1));
+      expect(utf8.decode(base64.decode(asMap(sent.single)['data'] as String)), 'notes');
+    });
+
+    test('a forward carries the original attachments', () async {
+      final (c, _, _) = await withFiles();
+      final draft = (await c.replyDraft(DraftKind.forward))!;
+      expect(draft.attachments.map((a) => a.filename), ['invoice.pdf', 'page.html']);
+      expect(utf8.decode(MailController.decodeAttachment(draft.attachments.first.data)), '%PDF-1.7 bill');
+      expect(draft.attachments.first.size, 13);
+      final reply = (await c.replyDraft(DraftKind.reply))!;
+      expect(reply.attachments, isEmpty, reason: 'a reply does not send them back');
+    });
   });
 
   group('Undo (archive, trash, spam, move wait actionDelay for the server)', () {
@@ -260,6 +334,46 @@ void main() {
       expect(folder(fake, 'archive'), [ids[1]], reason: 'the earlier action was not undone and goes now');
       expect(folder(fake, 'trash'), isEmpty);
       c.dispose();
+    });
+
+    test('an unread row trashed or archived leaves the unread count at once; Undo and failures put it back', () async {
+      final (c, fake) = await started();
+      c.actionDelay = delay;
+      const acc = 'imap:me@example.org';
+      expect(c.unread[acc], 2);
+      final unreadIds = [for (final m in c.messages) if (m.unread) m.id];
+      final readId = c.messages.firstWhere((m) => !m.unread).id;
+      await c.act(MailOperation.trash, ids: [unreadIds.first, readId]);
+      expect(c.unread[acc], 1, reason: 'only the unread row counts');
+      // A check that ran before the server moved it still counts it: it stays out.
+      fake.notify('mail.updated', {'accountId': acc, 'estimate': 2, 'checkedAt': 5, 'error': ''});
+      await settle();
+      expect(c.unread[acc], 1);
+      expect(c.undoLast(), isTrue);
+      expect(c.unread[acc], 2);
+      fake.calls.clear();
+      await c.act(MailOperation.archive, ids: [unreadIds.first]);
+      expect(c.unread[acc], 1);
+      await Future<void>.delayed(delay * 2);
+      expect(c.unread[acc], 1);
+      expect(fake.calls, contains('mail.check'), reason: 'the server is asked for the real count');
+      // The first check after the server took it may have started before (omamail ignores
+      // mail.check while one runs): it still counts the row, the count stays down.
+      final asked = fake.calls.where((m) => m == 'mail.check').length;
+      fake.notify('mail.updated', {'accountId': acc, 'estimate': 2, 'checkedAt': 6, 'error': ''});
+      await settle();
+      expect(c.unread[acc], 1, reason: 'a stale check never brings it back');
+      expect(fake.calls.where((m) => m == 'mail.check').length, asked + 1, reason: 'one more check, surely started after it');
+      fake.notify('mail.updated', {'accountId': acc, 'estimate': 1, 'checkedAt': 7, 'error': ''});
+      await settle();
+      expect(c.unread[acc], 1, reason: 'confirmed: not taken out twice');
+      fake.notify('mail.updated', {'accountId': acc, 'estimate': 3, 'checkedAt': 8, 'error': ''});
+      await settle();
+      expect(c.unread[acc], 3, reason: 'the hold is gone: new mail counts');
+      c.actionDelay = Duration.zero;
+      fake.failing['mail.act'] = 'mail_action_failed';
+      expect(await c.act(MailOperation.trash, ids: [unreadIds.last]), isFalse);
+      expect(c.unread[acc], 3, reason: 'the failure put it back');
     });
 
     test('flushPending sends every waiting action now (quitting)', () async {

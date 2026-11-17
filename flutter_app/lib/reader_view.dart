@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 
 import 'app_look.dart';
+import 'attachments.dart';
 import 'document_view.dart';
 import 'labels.dart';
 import 'message_list.dart' show EmptyState;
@@ -169,11 +170,7 @@ class ReaderView extends StatelessWidget {
                     body,
                     if (attachments.isNotEmpty) ...[
                       const SizedBox(height: AppSpace.md),
-                      Wrap(
-                        spacing: AppSpace.sm,
-                        runSpacing: AppSpace.sm,
-                        children: [for (final a in attachments) Chip(avatar: const Icon(Icons.attach_file, size: 16), label: Text(asText(a['filename'])))],
-                      ),
+                      ReaderAttachments(mail: mail, reader: reader),
                     ],
                   ],
                 ),

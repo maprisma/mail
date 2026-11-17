@@ -9,6 +9,8 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'api.dart';
@@ -74,7 +76,8 @@ final class MailController extends Notifier {
     this.undoSeconds = 10,
     this.checkSeconds = 120,
     this.actionDelay = Duration.zero,
-  }) {
+    Future<void> Function(String path)? openExternal,
+  }) : openExternal = openExternal ?? _xdgOpen {
     _subscriptions.add(notifications.listen(_onNotification));
     if (backendRestarted != null) {
       _subscriptions.add(backendRestarted.listen((_) => unawaited(_afterRestart())));
@@ -98,6 +101,25 @@ final class MailController extends Notifier {
   Duration actionDelay;
 
   final _pending = <_PendingAction>[];
+
+  /// Hands a stored attachment to the desktop's app for its type (tests record it instead).
+  final Future<void> Function(String path) openExternal;
+
+  static Future<void> _xdgOpen(String path) async {
+    await Process.start('xdg-open', [path], mode: ProcessStartMode.detached);
+  }
+
+  /// At most this much in a draft's attachments together (omamail composes up to 32 MB of
+  /// message, base64 makes 4 bytes of 3; most servers take 25 MB).
+  static const maxAttachmentBytes = 20 * 1024 * 1024;
+
+  /// Received attachments being fetched right now (`message/attachment`): a second click on the
+  /// same one does nothing until the first is done.
+  final busyAttachments = <String>{};
+
+  /// Unread inbox rows that an archive, trash, spam or move took out of the list and the server
+  /// has not confirmed gone yet: they no longer count (the badge, the title, the bar icon).
+  final _unreadHolds = <_UnreadHold>[];
 
   /// Actions whose wait is over and whose call runs: their rows stay hidden until it answers.
   final _executing = <_PendingAction, Future<bool>>{};
@@ -309,6 +331,7 @@ final class MailController extends Notifier {
     estimate = 0;
     cursor = 0;
     checked.clear();
+    _anchor = null;
     reader = null;
     listError = '';
     _listGeneration++;
@@ -401,6 +424,7 @@ final class MailController extends Notifier {
     final next = (cursor + delta).clamp(0, messages.length - 1);
     final changed = next != cursor;
     cursor = next;
+    _anchor = null;
     notify();
     if ((open ?? reader != null) && (changed || reader?.id != messages[cursor].id)) await this.open(messages[cursor].id);
     if (cursor >= messages.length - 5 && nextPageToken.isNotEmpty) unawaited(loadMore());
@@ -409,24 +433,32 @@ final class MailController extends Notifier {
   void setCursor(int index) {
     if (index < 0 || index >= messages.length) return;
     cursor = index;
+    _anchor = null;
     notify();
   }
 
-  /// x / Space: checks or unchecks the cursor's row.
+  /// Where the next Shift+click range starts: the row last ticked by Ctrl+click, x or a range
+  /// (as in a file manager). Moving the cursor (a plain click, j/k) clears it: then the range
+  /// starts at the cursor.
+  String? _anchor;
+
+  /// x / Space: checks or unchecks the cursor's row; Ctrl+click: [id]'s row.
   void toggleCheck([String? id]) {
     final target = id ?? current?.id;
     if (target == null) return;
     if (!checked.remove(target)) checked.add(target);
+    _anchor = target;
     notify();
   }
 
-  /// Shift+click (omamail's toggleRange): the rows from the cursor to [id] take [id]'s next
-  /// state (all checked, or all cleared when [id] was checked); the cursor moves to [id] so the
-  /// next stretch starts there.
+  /// Shift+click (omamail's toggleRange): the rows from the anchor (the row last ticked, else the
+  /// cursor) to [id] take [id]'s next state (all checked, or all cleared when [id] was checked);
+  /// the cursor and the anchor move to [id] so the next stretch starts there.
   void checkRange(String id) {
     final to = messages.indexWhere((m) => m.id == id);
     if (to < 0) return;
-    final from = messages.isEmpty ? to : cursor.clamp(0, messages.length - 1);
+    final anchored = _anchor == null ? -1 : messages.indexWhere((m) => m.id == _anchor);
+    final from = anchored >= 0 ? anchored : (messages.isEmpty ? to : cursor.clamp(0, messages.length - 1));
     final range = [for (var i = min(from, to); i <= max(from, to); i++) messages[i].id];
     if (checked.contains(id)) {
       checked.removeAll(range);
@@ -434,6 +466,7 @@ final class MailController extends Notifier {
       checked.addAll(range);
     }
     cursor = to;
+    _anchor = id;
     notify();
   }
 
@@ -654,22 +687,25 @@ final class MailController extends Notifier {
       }
     }
     if (op == MailOperation.read || op == MailOperation.unread) _adjustUnread(a.id, before, targetIds, op);
+    final hold = op == MailOperation.archive || op == MailOperation.trash || op == MailOperation.spam ? _holdUnread(a.id, before, targetIds) : null;
     notify();
     final undoable = removes && !quiet && actionDelay > Duration.zero && (op == MailOperation.archive || op == MailOperation.trash || op == MailOperation.spam);
     if (undoable) {
-      _defer(_PendingAction(a.id, targetIds, view, before, beforeCursor, () => _send(a.id, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes, told: true),
-          readerId: readerWasOpen ? openBefore : null, nextReaderId: reader?.id));
+      _defer(_PendingAction(a.id, targetIds, view, before, beforeCursor, () => _send(a.id, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes, told: true, hold: hold),
+          readerId: readerWasOpen ? openBefore : null, nextReaderId: reader?.id, hold: hold));
       tell('done_${op.name}', [targetIds.length], false, true);
       return true;
     }
-    return _send(a.id, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes);
+    return _send(a.id, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes, hold: hold);
   }
 
   /// [op] to the server now; a failure puts the rows back (in the same view only).
-  Future<bool> _send(String accountId, MailOperation op, List<String> targetIds, int view, List<Summary> before, int beforeCursor, {required bool quiet, required bool removes, bool told = false}) async {
+  Future<bool> _send(String accountId, MailOperation op, List<String> targetIds, int view, List<Summary> before, int beforeCursor, {required bool quiet, required bool removes, bool told = false, _UnreadHold? hold}) async {
+    hold?.phase = _HoldPhase.sending;
     try {
       final result = await api.mailAct(accountId, op, targetIds);
       final failed = [for (final id in asList(result['failedIds'])) asText(id)];
+      _settleUnread(hold, back: failed);
       if (failed.isNotEmpty) {
         _revert(view, before, beforeCursor, failed);
         tell('action_partly_failed', [failed.length]);
@@ -678,6 +714,7 @@ final class MailController extends Notifier {
       }
       return failed.isEmpty;
     } on RpcError catch (e) {
+      _settleUnread(hold, back: targetIds, done: false);
       _revert(view, before, beforeCursor, targetIds);
       if (!quiet || e.message != 'mail_mailbox_unavailable') tell('action_failed', [e.message], true);
       return false;
@@ -693,6 +730,35 @@ final class MailController extends Notifier {
       if (op == MailOperation.unread && !m.unread) delta++;
     }
     if (delta != 0 && unread.containsKey(accountId)) unread[accountId] = (unread[accountId]! + delta).clamp(0, 1 << 30);
+  }
+
+  /// The unread rows among [ids] leave the unread count now, not at the next check (which may
+  /// come minutes later). Only the inbox and unread lists: those rows are the count's.
+  _UnreadHold? _holdUnread(String accountId, List<Summary> before, List<String> ids) {
+    if (mailbox != 'inbox' && mailbox != 'unread') return null;
+    final out = {for (final m in before) if (m.unread && ids.contains(m.id)) m.id};
+    if (out.isEmpty) return null;
+    final hold = _UnreadHold(accountId, out);
+    _unreadHolds.add(hold);
+    if (unread.containsKey(accountId)) unread[accountId] = max(0, unread[accountId]! - out.length);
+    return hold;
+  }
+
+  /// The server answered for [hold]: its rows in [back] count again (a failure, Undo). [done]: the
+  /// rest went; a check that surely started after that confirms the count (see [_applyCheck]).
+  void _settleUnread(_UnreadHold? hold, {Iterable<String> back = const [], bool done = true}) {
+    if (hold == null || !_unreadHolds.contains(hold)) return;
+    final returning = {for (final id in back) if (hold.ids.contains(id)) id};
+    hold.ids.removeAll(returning);
+    if (returning.isNotEmpty && unread.containsKey(hold.accountId)) unread[hold.accountId] = unread[hold.accountId]! + returning.length;
+    if (!done || hold.ids.isEmpty) {
+      _unreadHolds.remove(hold);
+    } else {
+      hold.phase = _HoldPhase.confirming;
+      hold.settledAt = DateTime.now();
+    }
+    unawaited(api.mailCheck(hold.accountId).catchError((_) {}));
+    notify();
   }
 
   /// Puts the rows of a failed action back — only into the list it started in ([view]). After a
@@ -751,13 +817,17 @@ final class MailController extends Notifier {
     checked.removeAll(moving);
     cursor = cursor.clamp(0, messages.isEmpty ? 0 : messages.length - 1);
     if (reader != null && moving.contains(reader!.id)) closeReader();
+    final hold = _holdUnread(a.id, before, moving);
     notify();
     Future<bool> send({bool told = false}) async {
+      hold?.phase = _HoldPhase.sending;
       try {
         await api.imapMove(a.id, moving, folder);
+        _settleUnread(hold);
         if (!told) tell('done_move', [moving.length, folder]);
         return true;
       } on RpcError catch (e) {
+        _settleUnread(hold, back: moving, done: false);
         _revert(view, before, beforeCursor, moving);
         tell('action_failed', [e.message], true);
         return false;
@@ -765,7 +835,7 @@ final class MailController extends Notifier {
     }
 
     if (actionDelay > Duration.zero) {
-      _defer(_PendingAction(a.id, moving, view, before, beforeCursor, () => send(told: true), readerId: readerWasOpen ? openBefore : null, nextReaderId: reader?.id));
+      _defer(_PendingAction(a.id, moving, view, before, beforeCursor, () => send(told: true), readerId: readerWasOpen ? openBefore : null, nextReaderId: reader?.id, hold: hold));
       tell('done_move', [moving.length, folder], false, true);
       return;
     }
@@ -804,6 +874,7 @@ final class MailController extends Notifier {
       return false;
     }
     p.timer?.cancel();
+    _settleUnread(p.hold, back: List.of(p.hold?.ids ?? const <String>{}), done: false);
     _restore(p);
     tell('undone', [p.ids.length]);
     // Another list is shown (account, mailbox or search changed meanwhile): it hid the rows
@@ -914,6 +985,109 @@ final class MailController extends Notifier {
     return out;
   }
 
+  // --- attachments ----------------------------------------------------------------------------
+  /// The open message's attachment [file] (an entry of [ReaderState.attachments]) opened with the
+  /// desktop's app for it. omamail refuses to open active content (web pages, scripts, programs):
+  /// Save still works for those. The stored path, or null.
+  Future<String?> openAttachment(Map<String, dynamic> file) => _keepAttachment(file, open: true);
+
+  /// [file] saved into Downloads (a taken name gets a number, nothing is overwritten).
+  Future<String?> saveAttachment(Map<String, dynamic> file) => _keepAttachment(file, open: false);
+
+  /// [file] saved at [path] the user chose (Save as…).
+  Future<String?> saveAttachmentAs(Map<String, dynamic> file, String path) => _keepAttachment(file, open: false, to: path);
+
+  static String _nameOf(Map<String, dynamic> file) => asText(file['filename']).isEmpty ? 'attachment' : asText(file['filename']);
+
+  static String attachmentKey(String messageId, Map<String, dynamic> file) => '$messageId/${asText(file['attachmentId'])}';
+
+  Future<String?> _keepAttachment(Map<String, dynamic> file, {required bool open, String? to}) async {
+    final a = account;
+    final r = reader;
+    final name = _nameOf(file);
+    final id = asText(file['attachmentId']);
+    if (a == null || r == null || id.isEmpty) {
+      tell('attachment_unavailable', [name], true);
+      return null;
+    }
+    final key = attachmentKey(r.id, file);
+    if (!busyAttachments.add(key)) return null;
+    notify();
+    try {
+      final data = await api.attachmentData(a.id, a.provider, r.id, id);
+      if (to != null) {
+        await File(to).writeAsBytes(decodeAttachment(data), flush: true);
+        tell('attachment_saved', [to.split('/').last, File(to).parent.path]);
+        return to;
+      }
+      final path = await api.attachmentStore(name, data, open: open);
+      if (open) {
+        await openExternal(path);
+        tell('attachment_opening', [name]);
+      } else {
+        final at = path.lastIndexOf('/');
+        tell('attachment_saved', at > 0 ? [path.substring(at + 1), path.substring(0, at)] : [path, '']);
+      }
+      return path;
+    } on RpcError catch (e) {
+      tell(e.message == 'attachment_open_refused' ? 'attachment_open_refused' : (open ? 'attachment_open_failed' : 'attachment_save_failed'), [name, e.message], true);
+      return null;
+    } on Object catch (e) {
+      tell(open ? 'attachment_open_failed' : 'attachment_save_failed', [name, e is FileSystemException ? (e.osError?.message ?? e.message) : '$e'], true);
+      return null;
+    } finally {
+      busyAttachments.remove(key);
+      notify();
+    }
+  }
+
+  /// Bytes of base64 as the providers send it (Gmail: URL-safe, sometimes without padding).
+  static List<int> decodeAttachment(String data) =>
+      base64.decode(base64.normalize(data.replaceAll(RegExp(r'\s'), '').replaceAll('-', '+').replaceAll('_', '/')));
+
+  /// The files at [paths] (picked or dropped) added to a draft's [into]. One too big, unreadable
+  /// or beyond [maxAttachmentBytes] together is left out and said; the rest are added. How many.
+  Future<int> attachFiles(List<DraftAttachment> into, List<String> paths) async {
+    var added = 0;
+    for (final path in paths) {
+      final name = path.split('/').last;
+      try {
+        final file = DraftAttachment.fromRead(await api.attachmentRead(path));
+        if (into.fold<int>(0, (n, a) => n + a.size) + file.size > maxAttachmentBytes) {
+          tell('attachments_too_large', [name, maxAttachmentBytes ~/ (1024 * 1024)], true);
+          continue;
+        }
+        into.add(file);
+        added++;
+      } on RpcError catch (e) {
+        tell(e.message == 'attachment_too_large' ? 'attachments_too_large' : 'attach_failed', e.message == 'attachment_too_large' ? [name, maxAttachmentBytes ~/ (1024 * 1024)] : [name, e.message], true);
+      }
+    }
+    notify();
+    return added;
+  }
+
+  /// A forward carries the original's attachments: their bytes are fetched first, so the draft
+  /// never claims a file it does not hold. One that cannot be fetched is left out and said.
+  Future<void> _forwardAttachments(MailAccount a, ReaderState r, Draft draft) async {
+    final missing = <String>[];
+    for (final file in r.attachments) {
+      final name = _nameOf(file);
+      final id = asText(file['attachmentId']);
+      try {
+        if (id.isEmpty) throw RpcError(-32000, 'attachment_unavailable');
+        final data = await api.attachmentData(a.id, a.provider, r.id, id);
+        final size = decodeAttachment(data).length;
+        if (draft.attachmentBytes + size > maxAttachmentBytes) throw RpcError(-32000, 'attachment_too_large');
+        final type = asText(file['mimeType']);
+        draft.attachments.add(DraftAttachment(filename: name, mimeType: type.isEmpty ? 'application/octet-stream' : type, size: size, data: data));
+      } on Object {
+        missing.add(name);
+      }
+    }
+    if (missing.isNotEmpty) tell('forward_attachments_missing', [missing.join(', ')], true);
+  }
+
   // --- composing ----------------------------------------------------------------------------
   Draft newDraft() => Draft(accountId: activeId);
 
@@ -940,7 +1114,9 @@ final class MailController extends Notifier {
         if (summary.to.isNotEmpty) 'To: ${summary.to.map((p) => p.address).join(', ')}',
       ].join('\n');
       final subject = RegExp(r'^\s*(fwd?|wg)\s*:', caseSensitive: false).hasMatch(summary.subject) ? summary.subject : 'Fwd: ${summary.subject}';
-      return Draft(accountId: a.id, subject: subject, body: '\n\n$header\n\n$text', kind: kind);
+      final draft = Draft(accountId: a.id, subject: subject, body: '\n\n$header\n\n$text', kind: kind);
+      await _forwardAttachments(a, r, draft);
+      return draft;
     }
     final composed = await api.messageComposeText(summary: summary.raw, body: text);
     final replyTo = summary.replyTo.email.isNotEmpty ? summary.replyTo : summary.from;
@@ -1035,7 +1211,7 @@ final class MailController extends Notifier {
           'signatureHtml': '',
           'subject': draft.subject,
           'body': draft.body,
-          'attachments': const [],
+          'attachments': [for (final f in draft.attachments) f.toPayload()],
           'threadId': draft.threadId,
           'inReplyTo': draft.inReplyTo,
           'references': draft.references,
@@ -1212,9 +1388,34 @@ final class MailController extends Notifier {
     } else {
       checkErrors.remove(id);
       final count = snapshot['estimate'] ?? snapshot['count'];
-      if (count is int && (snapshot['checkedAt'] is! int || (snapshot['checkedAt'] as int) > 0)) unread[id] = count;
+      if (count is int && (snapshot['checkedAt'] is! int || (snapshot['checkedAt'] as int) > 0)) unread[id] = _countWithHolds(id, count);
     }
     notify();
+  }
+
+  /// [count] from a check of [accountId] with the rows actions took out:
+  /// - waiting for their Undo time: the server still has them, so they come off [count];
+  /// - on their way, or done before this check (which may have started before, omamail ignores
+  ///   mail.check while one runs): [count] may or may not hold them, so the count shown only
+  ///   goes down; such a hold asks for one more check, which surely starts after it;
+  /// - done, and this is that next check: confirmed, [count] is right.
+  int _countWithHolds(String accountId, int count) {
+    final now = DateTime.now();
+    _unreadHolds.removeWhere((h) =>
+        h.accountId == accountId && h.phase == _HoldPhase.confirming && (h.checksSince > 0 || now.difference(h.settledAt!) > const Duration(minutes: 1)));
+    final holds = [for (final h in _unreadHolds) if (h.accountId == accountId) h];
+    int value = count - holds.where((h) => h.phase == _HoldPhase.waiting).fold<int>(0, (n, h) => n + h.ids.length);
+    final shown = unread[accountId];
+    if (shown != null && holds.any((h) => h.phase != _HoldPhase.waiting)) value = min(value, shown);
+    var again = false;
+    for (final h in holds) {
+      if (h.phase == _HoldPhase.confirming) {
+        h.checksSince++;
+        again = true;
+      }
+    }
+    if (again) unawaited(api.mailCheck(accountId).catchError((_) {}));
+    return max(0, value);
   }
 
   /// Unread in all accounts (the window title and the bar icon).
@@ -1249,7 +1450,10 @@ final class SendProblem implements Exception {
 
 /// An archive, trash, spam or move waiting [MailController.actionDelay] for the server.
 final class _PendingAction {
-  _PendingAction(this.accountId, this.ids, this.view, this.before, this.beforeCursor, this.run, {this.readerId, this.nextReaderId});
+  _PendingAction(this.accountId, this.ids, this.view, this.before, this.beforeCursor, this.run, {this.readerId, this.nextReaderId, this.hold});
+
+  /// Its unread rows, out of the count while it waits (Undo puts them back).
+  final _UnreadHold? hold;
 
   /// The message the reader showed, if the action took it; the one it showed right after.
   final String? readerId, nextReaderId;
@@ -1261,3 +1465,18 @@ final class _PendingAction {
   final Future<bool> Function() run;
   Timer? timer;
 }
+
+/// Unread rows an action took out of an account's count until the server confirms them gone.
+final class _UnreadHold {
+  _UnreadHold(this.accountId, this.ids);
+  final String accountId;
+  final Set<String> ids;
+  _HoldPhase phase = _HoldPhase.waiting;
+
+  /// When the server took it, and the checks that came since.
+  DateTime? settledAt;
+  int checksSince = 0;
+}
+
+/// Waiting for its Undo time; on its way to the server; done, waiting for a check that confirms it.
+enum _HoldPhase { waiting, sending, confirming }

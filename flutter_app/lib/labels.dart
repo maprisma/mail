@@ -56,6 +56,19 @@ String errorText(String code) => switch (code) {
       _ => trf('Something went wrong ({0}).', [code]),
     };
 
+/// Why an attachment could not be fetched, read or written (the second value of its notice).
+String attachmentError(List<Object?> values) {
+  final code = values.length > 1 ? '${values[1]}' : '';
+  return switch (code) {
+    'attachment_unreadable' || 'attachment_not_regular' => tr('the file cannot be read'),
+    'attachment_too_large' => tr('it is larger than 20 MB'),
+    'attachment_unsupported' => tr('this account cannot fetch attachments'),
+    'attachment_missing' || 'attachment_empty' || 'imap_message_missing' => tr('the server no longer has it'),
+    'attachment_write_failed' => tr('the file could not be written'),
+    _ => errorText(code),
+  };
+}
+
 /// What a [Notice] says.
 String noticeText(Notice n) {
   int count() => n.values.isNotEmpty && n.values.first is int ? n.values.first as int : 1;
@@ -78,6 +91,15 @@ String noticeText(Notice n) {
     'undone' => n.values.isNotEmpty && n.values.first == 1 ? tr('Undone') : trf('Undone: {0} messages are back', n.values),
     'sent' => tr('Message sent'),
     'send_failed' => trf('The message could not be sent: {0}', [errorText('${n.values.firstOrNull ?? ''}')]),
+    'attachment_opening' => trf('Opening {0}', n.values),
+    'attachment_saved' => n.values.length > 1 && '${n.values[1]}'.isNotEmpty ? trf('Saved {0} to {1}', n.values) : trf('Saved {0}', n.values),
+    'attachment_open_refused' => trf('{0} is not something Maprisma Mail opens (it could run code). Save it instead.', n.values),
+    'attachment_open_failed' => trf('{0} could not be opened: {1}', [n.values.firstOrNull, attachmentError(n.values)]),
+    'attachment_save_failed' => trf('{0} could not be saved: {1}', [n.values.firstOrNull, attachmentError(n.values)]),
+    'attachment_unavailable' => trf('{0} is not available', n.values),
+    'attach_failed' => trf('{0} could not be attached: {1}', [n.values.firstOrNull, attachmentError(n.values)]),
+    'attachments_too_large' => trf('{0} was left out: attachments may be {1} MB together', n.values),
+    'forward_attachments_missing' => trf('Not forwarded (could not be loaded): {0}', n.values),
     _ => n.code,
   };
 }
