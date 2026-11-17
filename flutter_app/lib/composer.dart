@@ -1,12 +1,16 @@
 import 'dart:async';
 
+import 'package:desktop_drop/desktop_drop.dart';
+import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 
 import 'ai_widgets.dart';
 import 'app_look.dart';
+import 'attachments.dart';
 import 'labels.dart';
+import 'theme.dart';
 
 /// The message being written, kept outside the composer widget: its fields live here, so
 /// leaving for Settings (the composer leaves the tree) or a rebuild never loses a word, and the
@@ -19,6 +23,7 @@ class DraftSession extends ChangeNotifier {
         subject = TextEditingController(text: draft.subject),
         body = TextEditingController(text: draft.body),
         account = draft.accountId,
+        attachments = List.of(draft.attachments),
         showCc = draft.cc.isNotEmpty || draft.bcc.isNotEmpty {
     _start = _snapshot();
   }
@@ -28,6 +33,12 @@ class DraftSession extends ChangeNotifier {
   final TextEditingController to, cc, bcc, subject, body;
   String account;
   bool showCc;
+
+  /// The files going out with it (picked, dropped, or a forward's originals).
+  final List<DraftAttachment> attachments;
+
+  /// Files being read in right now (the paperclip waits).
+  bool attaching = false;
 
   /// Counts as edited without a change (a message Alt+Z brought back, a failed send).
   bool edited;
@@ -45,7 +56,7 @@ class DraftSession extends ChangeNotifier {
   /// Closed (the message was sent or dropped): late AI answers are dropped.
   bool get closed => _disposed;
 
-  String _snapshot() => [to.text, cc.text, bcc.text, subject.text, body.text, account].join('\u0000');
+  String _snapshot() => [to.text, cc.text, bcc.text, subject.text, body.text, account, for (final a in attachments) a.key].join('\u0000');
 
   /// Something would be lost by closing it.
   bool get dirty => edited || _snapshot() != _start;
@@ -62,6 +73,7 @@ class DraftSession extends ChangeNotifier {
         threadId: draft.threadId,
         kind: draft.kind,
         localId: draft.localId,
+        attachments: List.of(attachments),
       );
 
   void changed() {
@@ -417,6 +429,37 @@ class ComposerState extends State<Composer> {
     if (await askDiscard(context) && mounted) widget.onClose();
   }
 
+  /// A file is dragged over the composer (it shows where to drop).
+  bool dropping = false;
+
+  /// The paperclip / Ctrl+Shift+A: files from the desktop's file dialog.
+  Future<void> attach() async {
+    if (session.sending || session.attaching) return;
+    final files = await openFiles(confirmButtonText: tr('Attach'));
+    if (files.isEmpty || !mounted) return;
+    await attachPaths([for (final f in files) f.path]);
+  }
+
+  /// Files dropped or picked: read in (the backend reads them, at most 20 MB together).
+  Future<void> attachPaths(List<String> paths) async {
+    final local = [for (final p in paths) if (p.startsWith('/')) p];
+    if (local.isEmpty || session.sending || session.attaching) return;
+    session.attaching = true;
+    session.changed();
+    try {
+      await widget.mail.attachFiles(session.attachments, local);
+    } finally {
+      session.attaching = false;
+      session.changed();
+    }
+  }
+
+  void removeAttachment(int index) {
+    if (index < 0 || index >= session.attachments.length || session.sending) return;
+    session.attachments.removeAt(index);
+    session.changed();
+  }
+
   @override
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
@@ -446,8 +489,16 @@ class ComposerState extends State<Composer> {
         const SingleActivator(LogicalKeyboardKey.enter, control: true): send,
         const SingleActivator(LogicalKeyboardKey.numpadEnter, control: true): send,
         const SingleActivator(LogicalKeyboardKey.slash, control: true): toggleAiBar,
+        const SingleActivator(LogicalKeyboardKey.keyA, control: true, shift: true): () => unawaited(attach()),
       },
-      child: Column(
+      child: DropTarget(
+        onDragEntered: (_) => setState(() => dropping = true),
+        onDragExited: (_) => setState(() => dropping = false),
+        onDragDone: (detail) {
+          setState(() => dropping = false);
+          unawaited(attachPaths([for (final f in detail.files) f.path]));
+        },
+        child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           WindowHeader(
@@ -537,6 +588,26 @@ class ComposerState extends State<Composer> {
                     style: text.bodyMedium?.copyWith(height: 1.45),
                     decoration: InputDecoration(hintText: tr('Write your message')),
                   ),
+                  if (session.attachments.isNotEmpty || dropping)
+                    Padding(
+                      padding: const EdgeInsets.only(top: AppSpace.md),
+                      child: dropping
+                          ? Container(
+                              key: const ValueKey('drop-zone'),
+                              padding: const EdgeInsets.all(AppSpace.lg),
+                              decoration: BoxDecoration(
+                                color: scheme.primary.withValues(alpha: .08),
+                                borderRadius: BorderRadius.circular(cornerSizes(context).control),
+                                border: Border.all(color: scheme.primary),
+                              ),
+                              child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+                                Icon(Icons.attach_file, color: scheme.primary),
+                                const SizedBox(width: AppSpace.sm),
+                                Text(tr('Drop to attach'), style: text.bodyMedium?.copyWith(color: scheme.primary)),
+                              ]),
+                            )
+                          : DraftAttachments(files: session.attachments, onRemove: removeAttachment, enabled: !sending),
+                    ),
                 ],
               ),
             ),
@@ -546,6 +617,12 @@ class ComposerState extends State<Composer> {
                 ? null
                 : Text(session.problem, key: const ValueKey('compose-problem'), style: text.bodySmall?.copyWith(color: scheme.error)),
             children: [
+              TextButton.icon(
+                key: const ValueKey('compose-attach'),
+                onPressed: sending || session.attaching ? null : () => unawaited(attach()),
+                icon: session.attaching ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.attach_file, size: 16),
+                label: Text('${tr('Attach')}  Ctrl+Shift+A'),
+              ),
               if (widget.ai != null)
                 TextButton.icon(
                   key: const ValueKey('compose-ai'),
@@ -564,6 +641,7 @@ class ComposerState extends State<Composer> {
             ],
           ),
         ],
+      ),
       ),
     );
   }

@@ -9,6 +9,8 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'api.dart';
@@ -74,7 +76,8 @@ final class MailController extends Notifier {
     this.undoSeconds = 10,
     this.checkSeconds = 120,
     this.actionDelay = Duration.zero,
-  }) {
+    Future<void> Function(String path)? openExternal,
+  }) : openExternal = openExternal ?? _xdgOpen {
     _subscriptions.add(notifications.listen(_onNotification));
     if (backendRestarted != null) {
       _subscriptions.add(backendRestarted.listen((_) => unawaited(_afterRestart())));
@@ -98,6 +101,21 @@ final class MailController extends Notifier {
   Duration actionDelay;
 
   final _pending = <_PendingAction>[];
+
+  /// Hands a stored attachment to the desktop's app for its type (tests record it instead).
+  final Future<void> Function(String path) openExternal;
+
+  static Future<void> _xdgOpen(String path) async {
+    await Process.start('xdg-open', [path], mode: ProcessStartMode.detached);
+  }
+
+  /// At most this much in a draft's attachments together (omamail composes up to 32 MB of
+  /// message, base64 makes 4 bytes of 3; most servers take 25 MB).
+  static const maxAttachmentBytes = 20 * 1024 * 1024;
+
+  /// Received attachments being fetched right now (`message/attachment`): a second click on the
+  /// same one does nothing until the first is done.
+  final busyAttachments = <String>{};
 
   /// Unread inbox rows that an archive, trash, spam or move took out of the list and the server
   /// has not confirmed gone yet: they no longer count (the badge, the title, the bar icon).
@@ -961,6 +979,109 @@ final class MailController extends Notifier {
     return out;
   }
 
+  // --- attachments ----------------------------------------------------------------------------
+  /// The open message's attachment [file] (an entry of [ReaderState.attachments]) opened with the
+  /// desktop's app for it. omamail refuses to open active content (web pages, scripts, programs):
+  /// Save still works for those. The stored path, or null.
+  Future<String?> openAttachment(Map<String, dynamic> file) => _keepAttachment(file, open: true);
+
+  /// [file] saved into Downloads (a taken name gets a number, nothing is overwritten).
+  Future<String?> saveAttachment(Map<String, dynamic> file) => _keepAttachment(file, open: false);
+
+  /// [file] saved at [path] the user chose (Save as…).
+  Future<String?> saveAttachmentAs(Map<String, dynamic> file, String path) => _keepAttachment(file, open: false, to: path);
+
+  static String _nameOf(Map<String, dynamic> file) => asText(file['filename']).isEmpty ? 'attachment' : asText(file['filename']);
+
+  static String attachmentKey(String messageId, Map<String, dynamic> file) => '$messageId/${asText(file['attachmentId'])}';
+
+  Future<String?> _keepAttachment(Map<String, dynamic> file, {required bool open, String? to}) async {
+    final a = account;
+    final r = reader;
+    final name = _nameOf(file);
+    final id = asText(file['attachmentId']);
+    if (a == null || r == null || id.isEmpty) {
+      tell('attachment_unavailable', [name], true);
+      return null;
+    }
+    final key = attachmentKey(r.id, file);
+    if (!busyAttachments.add(key)) return null;
+    notify();
+    try {
+      final data = await api.attachmentData(a.id, a.provider, r.id, id);
+      if (to != null) {
+        await File(to).writeAsBytes(decodeAttachment(data), flush: true);
+        tell('attachment_saved', [to.split('/').last, File(to).parent.path]);
+        return to;
+      }
+      final path = await api.attachmentStore(name, data, open: open);
+      if (open) {
+        await openExternal(path);
+        tell('attachment_opening', [name]);
+      } else {
+        final at = path.lastIndexOf('/');
+        tell('attachment_saved', at > 0 ? [path.substring(at + 1), path.substring(0, at)] : [path, '']);
+      }
+      return path;
+    } on RpcError catch (e) {
+      tell(e.message == 'attachment_open_refused' ? 'attachment_open_refused' : (open ? 'attachment_open_failed' : 'attachment_save_failed'), [name, e.message], true);
+      return null;
+    } on Object catch (e) {
+      tell(open ? 'attachment_open_failed' : 'attachment_save_failed', [name, e is FileSystemException ? (e.osError?.message ?? e.message) : '$e'], true);
+      return null;
+    } finally {
+      busyAttachments.remove(key);
+      notify();
+    }
+  }
+
+  /// Bytes of base64 as the providers send it (Gmail: URL-safe, sometimes without padding).
+  static List<int> decodeAttachment(String data) =>
+      base64.decode(base64.normalize(data.replaceAll(RegExp(r'\s'), '').replaceAll('-', '+').replaceAll('_', '/')));
+
+  /// The files at [paths] (picked or dropped) added to a draft's [into]. One too big, unreadable
+  /// or beyond [maxAttachmentBytes] together is left out and said; the rest are added. How many.
+  Future<int> attachFiles(List<DraftAttachment> into, List<String> paths) async {
+    var added = 0;
+    for (final path in paths) {
+      final name = path.split('/').last;
+      try {
+        final file = DraftAttachment.fromRead(await api.attachmentRead(path));
+        if (into.fold(0, (n, a) => n + a.size) + file.size > maxAttachmentBytes) {
+          tell('attachments_too_large', [name, maxAttachmentBytes ~/ (1024 * 1024)], true);
+          continue;
+        }
+        into.add(file);
+        added++;
+      } on RpcError catch (e) {
+        tell(e.message == 'attachment_too_large' ? 'attachments_too_large' : 'attach_failed', e.message == 'attachment_too_large' ? [name, maxAttachmentBytes ~/ (1024 * 1024)] : [name, e.message], true);
+      }
+    }
+    notify();
+    return added;
+  }
+
+  /// A forward carries the original's attachments: their bytes are fetched first, so the draft
+  /// never claims a file it does not hold. One that cannot be fetched is left out and said.
+  Future<void> _forwardAttachments(MailAccount a, ReaderState r, Draft draft) async {
+    final missing = <String>[];
+    for (final file in r.attachments) {
+      final name = _nameOf(file);
+      final id = asText(file['attachmentId']);
+      try {
+        if (id.isEmpty) throw RpcError(-32000, 'attachment_unavailable');
+        final data = await api.attachmentData(a.id, a.provider, r.id, id);
+        final size = decodeAttachment(data).length;
+        if (draft.attachmentBytes + size > maxAttachmentBytes) throw RpcError(-32000, 'attachment_too_large');
+        final type = asText(file['mimeType']);
+        draft.attachments.add(DraftAttachment(filename: name, mimeType: type.isEmpty ? 'application/octet-stream' : type, size: size, data: data));
+      } on Object {
+        missing.add(name);
+      }
+    }
+    if (missing.isNotEmpty) tell('forward_attachments_missing', [missing.join(', ')], true);
+  }
+
   // --- composing ----------------------------------------------------------------------------
   Draft newDraft() => Draft(accountId: activeId);
 
@@ -987,7 +1108,9 @@ final class MailController extends Notifier {
         if (summary.to.isNotEmpty) 'To: ${summary.to.map((p) => p.address).join(', ')}',
       ].join('\n');
       final subject = RegExp(r'^\s*(fwd?|wg)\s*:', caseSensitive: false).hasMatch(summary.subject) ? summary.subject : 'Fwd: ${summary.subject}';
-      return Draft(accountId: a.id, subject: subject, body: '\n\n$header\n\n$text', kind: kind);
+      final draft = Draft(accountId: a.id, subject: subject, body: '\n\n$header\n\n$text', kind: kind);
+      await _forwardAttachments(a, r, draft);
+      return draft;
     }
     final composed = await api.messageComposeText(summary: summary.raw, body: text);
     final replyTo = summary.replyTo.email.isNotEmpty ? summary.replyTo : summary.from;
@@ -1082,7 +1205,7 @@ final class MailController extends Notifier {
           'signatureHtml': '',
           'subject': draft.subject,
           'body': draft.body,
-          'attachments': const [],
+          'attachments': [for (final f in draft.attachments) f.toPayload()],
           'threadId': draft.threadId,
           'inReplyTo': draft.inReplyTo,
           'references': draft.references,

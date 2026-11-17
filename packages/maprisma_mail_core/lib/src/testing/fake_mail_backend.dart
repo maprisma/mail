@@ -24,8 +24,12 @@ final class FakeMessage {
     this.messageId = '',
     this.inReplyTo = '',
     this.images = const [],
+    this.files = const {},
   });
   final String id, subject, fromName, fromEmail, body, to;
+
+  /// Attachments: file name → bytes.
+  final Map<String, List<int>> files;
   final String? html;
   bool unread, starred;
   int minutesAgo;
@@ -54,6 +58,13 @@ final class FakeMailBackend implements RpcCaller {
   final callParams = <Map<String, Object?>>[];
   final outbox = <String, List<Map<String, dynamic>>>{};
   final sentRaw = <String>[];
+
+  /// Local files `attachment.read` reads (path → bytes); `attachment.store` writes into [stored].
+  final localFiles = <String, List<int>>{};
+  final stored = <String, List<int>>{};
+
+  /// The last `message.compose` fields (what a send carried).
+  Map<String, dynamic> lastComposed = const {};
 
   /// Methods that answer with this error code (a failing server).
   final failing = <String, String>{};
@@ -427,7 +438,12 @@ final class FakeMailBackend implements RpcCaller {
           'hasHtml': m.html != null,
           'readerKey': '1',
           'nativeSummary': summary(id, folder, m),
-          'nativeContent': {'body': {'text': m.body, 'source': 'plain', 'bodyDirection': 'ltr'}, 'attachments': []},
+          'nativeContent': {
+            'body': {'text': m.body, 'source': 'plain', 'bodyDirection': 'ltr'},
+            'attachments': [
+              for (final f in m.files.entries) {'filename': f.key, 'mimeType': f.key.endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream', 'size': f.value.length, 'attachmentId': 'att-${f.key}'},
+            ],
+          },
           'nativeRender': render,
         };
       case 'public.image':
@@ -490,8 +506,37 @@ final class FakeMailBackend implements RpcCaller {
         final s = asMap(params['summary']);
         final quote = asText(params['body']).split('\n').map((l) => '> $l').join('\n');
         return {'body': '\n\nOn ${s['fullTime']}, ${asMap(s['from'])['display']} wrote:\n$quote', 'quote': quote, 'replySubject': 'Re: ${s['subject']}'};
+      case 'imap.attachment' || 'gmail.attachment' || 'jmap.attachment':
+        final att = asText(params['attachmentId']);
+        for (final box in (folders[asText(params['accountId'])] ?? {}).values) {
+          for (final m in box) {
+            for (final f in m.files.entries) {
+              if ('att-${f.key}' == att && (method == 'jmap.attachment' || m.id == asText(params['messageId']))) return {'data': base64Url.encode(f.value).replaceAll('=', '')};
+            }
+          }
+        }
+        throw RpcError(-32000, 'attachment_missing', method);
+      case 'attachment.read':
+        final path = asText(params['path']);
+        final bytes = localFiles[path];
+        if (bytes == null) throw RpcError(-32000, 'attachment_unreadable', method);
+        if (bytes.length > 20 * 1024 * 1024) throw RpcError(-32000, 'attachment_too_large', method);
+        return {'ok': true, 'filename': path.split('/').last, 'path': path, 'mimeType': path.endsWith('.pdf') ? 'application/pdf' : 'application/octet-stream', 'size': bytes.length, 'data': base64.encode(bytes)};
+      case 'attachment.store':
+        final name = asText(params['filename']);
+        final open = params['open'] == true;
+        if (open && (name.endsWith('.html') || name.endsWith('.sh'))) throw RpcError(-32000, 'attachment_open_refused', method);
+        final dir = open ? '/run/user/1000/omamail-attachment-1-0' : '/home/me/Downloads';
+        var path = '$dir/$name';
+        for (var n = 2; stored.containsKey(path); n++) {
+          final dot = name.lastIndexOf('.');
+          path = dot > 0 ? '$dir/${name.substring(0, dot)} ($n)${name.substring(dot)}' : '$dir/$name ($n)';
+        }
+        stored[path] = base64.decode(base64.normalize(asText(params['data']).replaceAll('-', '+').replaceAll('_', '/')));
+        return {'ok': true, 'path': path, 'open': open};
       case 'message.compose':
         final f = asMap(params['fields']);
+        lastComposed = f;
         // A fresh Message-ID each time, as the real composer: the same text twice is two mails.
         final text = 'From: ${f['fromName']} <${f['from']}>\r\nTo: ${f['to']}\r\nSubject: ${f['subject']}\r\nMessage-ID: <${++_composed}@fake.example>\r\n\r\n${f['body']}';
         return {'raw': base64Url.encode(utf8.encode(text)).replaceAll('=', ''), 'draftId': ''};

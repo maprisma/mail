@@ -34,7 +34,7 @@ const lightLook = {
   'is_dark': false,
 };
 
-Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Map<String, dynamic> look = darkLook, Size size = const Size(1280, 800), Map<String, Object?> settings = const {}, bool start = true, MailAi Function(Directory dir, SettingsStore store)? ai, void Function(String url)? openUrl, OAuthClientStore? clients, Future<void> Function(Duration)? signInPause, List<String> words = const [], BarStateFile? barState}) async {
+Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Map<String, dynamic> look = darkLook, Size size = const Size(1280, 800), Map<String, Object?> settings = const {}, bool start = true, MailAi Function(Directory dir, SettingsStore store)? ai, void Function(String url)? openUrl, OAuthClientStore? clients, Future<void> Function(Duration)? signInPause, List<String> words = const [], BarStateFile? barState, Future<void> Function(String path)? openExternal}) async {
   configureLanguage('en');
   // Never the network: the lookup by address finds nothing unless a test says otherwise.
   SetupPageState.lookup = (_) async => null;
@@ -47,7 +47,7 @@ Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Ma
   final store = SettingsStore('${dir.path}/settings.json');
   settings.forEach(store.set);
   final api = MailApi(fake);
-  final mail = MailController(api: api, notifications: fake.notifications, undoSeconds: store.read()['undo_seconds'] as int);
+  final mail = MailController(api: api, notifications: fake.notifications, undoSeconds: store.read()['undo_seconds'] as int, openExternal: openExternal ?? (_) async {});
   final services = MailServices(
     mail: mail,
     setup: AccountSetup(

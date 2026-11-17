@@ -223,6 +223,64 @@ void main() {
     expect(firstOutbox, lessThan(fake.calls.indexOf('mail.watch')), reason: 'before the watches, i.e. before started');
   });
 
+  group('attachments', () {
+    Future<(MailController, FakeMailBackend, List<String>)> withFiles() async {
+      final fake = demoBackend();
+      fake.folders['imap:me@example.org']!['inbox']!.insert(
+          0, FakeMessage(id: '9:INBOX', subject: 'Invoice', fromName: 'Shop', fromEmail: 'shop@example.org', body: 'Attached.', files: {'invoice.pdf': utf8.encode('%PDF-1.7 bill'), 'page.html': utf8.encode('<html>')}));
+      final opened = <String>[];
+      final c = MailController(api: MailApi(fake), notifications: fake.notifications, openExternal: (p) async => opened.add(p));
+      await c.start();
+      await c.open('9:INBOX');
+      return (c, fake, opened);
+    }
+
+    test('open hands the stored file to the desktop; save goes to Downloads, never over a file; active content only saves', () async {
+      final (c, fake, opened) = await withFiles();
+      expect(c.reader!.attachments.map((a) => a['filename']), ['invoice.pdf', 'page.html']);
+      final pdf = c.reader!.attachments.first;
+      final path = await c.openAttachment(pdf);
+      expect(opened, [path]);
+      expect(utf8.decode(fake.stored[path]!), '%PDF-1.7 bill');
+      expect(c.notice!.code, 'attachment_opening');
+      expect(await c.saveAttachment(pdf), '/home/me/Downloads/invoice.pdf');
+      expect(await c.saveAttachment(pdf), '/home/me/Downloads/invoice (2).pdf');
+      expect(c.notice!.code, 'attachment_saved');
+      expect(c.notice!.values, ['invoice (2).pdf', '/home/me/Downloads']);
+      expect(await c.openAttachment(c.reader!.attachments.last), isNull);
+      expect(c.notice!.code, 'attachment_open_refused');
+      expect(opened, hasLength(1));
+      expect(c.busyAttachments, isEmpty);
+    });
+
+    test('attached files go out with the mail; too much together is refused', () async {
+      final (c, fake, _) = await withFiles();
+      fake.localFiles['/home/me/notes.txt'] = utf8.encode('notes');
+      fake.localFiles['/home/me/big.bin'] = List.filled(MailController.maxAttachmentBytes, 0);
+      final draft = Draft(accountId: c.activeId, to: 'ada@example.org', subject: 'Files', body: 'Here');
+      expect(await c.attachFiles(draft.attachments, ['/home/me/notes.txt', '/home/me/missing.txt']), 1);
+      expect(c.notice!.code, 'attach_failed');
+      expect(await c.attachFiles(draft.attachments, ['/home/me/big.bin']), 0);
+      expect(c.notice!.code, 'attachments_too_large');
+      expect(draft.attachments.map((a) => a.filename), ['notes.txt']);
+      expect(Draft(accountId: c.activeId, attachments: [draft.attachments.first]).isEmpty, isFalse);
+      await c.send(draft);
+      final sent = asList(fake.lastComposed['attachments']);
+      expect(sent, hasLength(1));
+      expect(utf8.decode(base64.decode(asMap(sent.single)['data'] as String)), 'notes');
+    });
+
+    test('a forward carries the original attachments', () async {
+      final (c, _, _) = await withFiles();
+      final draft = (await c.replyDraft(DraftKind.forward))!;
+      expect(draft.attachments.map((a) => a.filename), ['invoice.pdf', 'page.html']);
+      expect(utf8.decode(MailController.decodeAttachment(draft.attachments.first.data)), '%PDF-1.7 bill');
+      expect(draft.attachments.first.size, 13);
+      final reply = (await c.replyDraft(DraftKind.reply))!;
+      expect(reply.attachments, isEmpty, reason: 'a reply does not send them back');
+    });
+  });
+
   group('Undo (archive, trash, spam, move wait actionDelay for the server)', () {
     const delay = Duration(milliseconds: 150);
     List<String> folder(FakeMailBackend f, String box) => [for (final m in f.folders['imap:me@example.org']![box] ?? const []) m.id];

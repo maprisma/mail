@@ -168,6 +168,29 @@ final class MailApi {
   Future<Map<String, dynamic>> outboxFlush(String accountId) => _map('outbox.flush', {'accountId': accountId});
   Future<Map<String, dynamic>> outboxForget(String accountId, String sendId) => _map('outbox.forget', {'accountId': accountId, 'sendId': sendId});
 
+  // --- attachments ----------------------------------------------------------------------------
+  /// A received attachment's bytes (base64) from its provider: Gmail by its API, IMAP (and Outlook,
+  /// read by IMAP) from the full message, JMAP by its blob. Other providers: `attachment_unsupported`.
+  Future<String> attachmentData(String accountId, String provider, String messageId, String attachmentId) async {
+    final (method, params) = switch (provider) {
+      'gmail' => ('gmail.attachment', <String, Object?>{'accountId': accountId, 'messageId': messageId, 'attachmentId': attachmentId}),
+      'imap' || 'outlook' => ('imap.attachment', <String, Object?>{'accountId': accountId, 'messageId': messageId, 'attachmentId': attachmentId, 'requestToken': requestId('attachment')}),
+      'jmap' => ('jmap.attachment', <String, Object?>{'accountId': accountId, 'attachmentId': attachmentId}),
+      _ => throw RpcError(-32000, 'attachment_unsupported', 'attachment'),
+    };
+    final data = asText((await _map(method, params, const Duration(minutes: 2)))['data']);
+    if (data.isEmpty) throw RpcError(-32000, 'attachment_empty', method);
+    return data;
+  }
+
+  /// A local file as an attachment: {filename, path, mimeType, size, data} (at most 20 MB).
+  Future<Map<String, dynamic>> attachmentRead(String path) => _map('attachment.read', {'path': path});
+
+  /// Writes an attachment: [open] into a private runtime folder (only types safe to open; else
+  /// `attachment_open_refused`), else into Downloads. Never overwrites: {path}.
+  Future<String> attachmentStore(String filename, String data, {bool open = false}) async =>
+      asText((await _map('attachment.store', {'filename': filename, 'data': data, 'open': open}))['path']);
+
   // --- provider specifics (setup, folders) -----------------------------------------------------
   /// Signs in to an IMAP server with [settings] once (NOOP on INBOX): throws `mail_auth_failed`
   /// for a refused password.
