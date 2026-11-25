@@ -12,6 +12,7 @@ import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 import 'esc_close.dart';
 import 'home.dart';
 import 'services.dart';
+import 'skin.dart';
 import 'theme.dart';
 import 'window.dart';
 import 'window_style.dart';
@@ -203,10 +204,12 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
 
   void _titlebar() {
     final platform = WidgetsBinding.instance.platformDispatcher.platformBrightness;
-    AppWindow.titlebar(appTheme(platform, look['colors'] as Map? ?? {}, 12, fonts: look['fonts'] as Map?).brightness == Brightness.dark);
+    AppWindow.titlebar(
+      appTheme(platform, look['colors'] as Map? ?? {}, 12, fonts: look['fonts'] as Map?, skin: settings[skinKey] as String?).brightness == Brightness.dark,
+    );
   }
 
-  /// Settings › Language, Corners, F12 and the rest: saved, then shown at once.
+  /// Settings › Language, Corners, App skin, F12 and the rest: saved, then shown at once.
   void setSetting(String key, Object? value) {
     try {
       widget.services.settings.set(key, value);
@@ -221,6 +224,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
       mail.undoSeconds = settings['undo_seconds'] as int;
       mail.checkSeconds = settings['check_seconds'] as int;
     });
+    if (key == skinKey) _titlebar();
     _title = '';
     _mailChanged();
   }
@@ -300,7 +304,16 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
       supportedLocales: [for (final code in languageNames.keys) Locale(code)],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       debugShowCheckedModeBanner: false,
-      theme: withWindowAlpha(appTheme(MediaQuery.platformBrightnessOf(context), look['colors'] as Map? ?? {}, radius, fonts: look['fonts'] as Map?), alpha),
+      theme: withWindowAlpha(
+        appTheme(
+          MediaQuery.platformBrightnessOf(context),
+          look['colors'] as Map? ?? {},
+          radius,
+          fonts: look['fonts'] as Map?,
+          skin: settings[skinKey] as String?,
+        ),
+        alpha,
+      ),
       home: MailHome(
         key: home,
         services: widget.services,

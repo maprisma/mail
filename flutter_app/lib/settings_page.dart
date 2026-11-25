@@ -8,6 +8,7 @@ import 'app_look.dart';
 import 'labels.dart';
 import 'services.dart';
 import 'settings_widgets.dart';
+import 'skin.dart';
 import 'theme.dart';
 
 /// Maprisma Mail's settings: the family's Window section (Language, Corners, F12), reading and
@@ -104,6 +105,15 @@ class MailSettingsPage extends StatelessWidget {
                       ('square', tr('Square')),
                     ],
                     onChanged: (v) => onSetting('corners', v),
+                  ),
+                  SettingsChoice<String>(
+                    key: const ValueKey('settings-skin'),
+                    title: tr('App skin'),
+                    description: tr('Visual accent for cards and borders; Native keeps your desktop theme untouched.'),
+                    value: normalizeSkin(settings[skinKey] as String?),
+                    choices: [for (final id in appSkins) (id, skinLabel(id, tr))],
+                    leading: skinSwatchDot,
+                    onChanged: (v) => onSetting(skinKey, v),
                   ),
                   SettingsToggle(
                     key: const ValueKey('settings-screenshot-key'),
