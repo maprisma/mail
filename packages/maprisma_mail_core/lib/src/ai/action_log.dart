@@ -9,10 +9,10 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import 'package:maprisma_core_kit/files.dart' show chmodPath;
 import 'package:path/path.dart' as p;
 
 import 'posix.dart';
-import 'shared_ai.dart' show chmodPath;
 
 const askAiLogMax = 1000, askAiLogKeep = 500, askAiLogBytes = 1 << 20;
 

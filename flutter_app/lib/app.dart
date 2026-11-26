@@ -8,15 +8,14 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
+import 'package:maprisma_ui/window.dart';
+import 'package:maprisma_ui/window_style.dart';
 
-import 'esc_close.dart';
 import 'home.dart';
 import 'services.dart';
 import 'skin.dart';
 import 'theme.dart';
 import 'window.dart';
-import 'window_style.dart';
-import 'window_size.dart';
 
 /// The whole window, dialogs included, for F12's picture (MaterialApp.builder).
 final windowShot = GlobalKey(debugLabel: 'window');
@@ -264,7 +263,11 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
         image.dispose();
       }
       if (png == null) throw StateError(tr('The window drew nothing.'));
-      path = saveScreenshot(widget.screenshots ?? screenshotFolder(), png.buffer.asUint8List());
+      path = saveScreenshot(
+        widget.screenshots ?? screenshotFolder(appName: 'Maprisma Mail'),
+        png.buffer.asUint8List(),
+        filePrefix: 'maprisma-mail',
+      );
     } on Object catch (e) {
       _shooting = false;
       if (mounted) _toast(trf('The screenshot could not be saved: {0}', [_why(e)]));

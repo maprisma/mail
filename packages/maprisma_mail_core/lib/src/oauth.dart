@@ -7,10 +7,10 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
 import 'accounts.dart' show SetupProblem;
-import 'private_files.dart';
 import 'settings.dart';
 
 // --- Google ------------------------------------------------------------------------------------

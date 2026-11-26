@@ -11,16 +11,16 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:maprisma_core_kit/ai.dart';
+import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
 import '../i18n.dart';
 import '../notifier.dart';
-import '../private_files.dart';
 import 'ask_ai.dart';
 import 'mail_rules.dart';
 import 'prompts.dart';
 import 'sanitize.dart';
-import 'shared_ai.dart';
 import 'tone.dart';
 
 /// What an AI job does.

@@ -1,9 +1,8 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
-
-import 'private_files.dart';
 
 /// What the window tells the bar icon (bar/src/state.rs reads it): a tiny file
 /// `$XDG_RUNTIME_DIR/maprisma-mail/state.json` (folder 0700, file 0600, replaced at once)

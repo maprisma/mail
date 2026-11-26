@@ -1,5 +1,6 @@
 build/
 .dart_tool/
+pubspec_overrides.yaml
 *.pyc
 __pycache__/
 flutter_app/build/

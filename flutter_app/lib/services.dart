@@ -97,7 +97,7 @@ final class MailServices {
         omamailInstalled: () => where.omamailInstalled,
       ),
       settings: store,
-      readLook: () => desktopLook(LookContext()),
+      readLook: () => readDesktopLook(desktop: detectDesktop(Platform.environment, 'MAPRISMA_MAIL_DESKTOP')),
       backend: backend,
       omamailInstalled: where.omamailInstalled,
       backendVersion: state.version,

@@ -3,11 +3,15 @@
 /// screenshots). Pure Dart: no Flutter.
 library;
 
+export 'package:maprisma_core_kit/ai.dart' show sharedAiSettingsFile, readSharedHelper, writeSharedHelper, sharedHelperAuto;
+export 'package:maprisma_core_kit/desktop.dart';
+export 'package:maprisma_core_kit/files.dart';
+export 'package:maprisma_core_kit/screenshot.dart';
+
 export 'src/accounts.dart';
 export 'src/api.dart';
 export 'src/backend/supervisor.dart';
 export 'src/controller.dart';
-export 'src/desktop_look.dart';
 export 'src/i18n.dart';
 export 'src/models.dart';
 export 'src/notifier.dart';
@@ -16,7 +20,6 @@ export 'src/paths.dart';
 export 'src/registry_lock.dart';
 export 'src/rpc/client.dart';
 export 'src/rpc/wire.dart';
-export 'src/screenshot.dart';
 export 'src/settings.dart';
 export 'src/threads.dart';
 export 'src/ai/ask_ai.dart' show AskError, AskRunner, helperStates;
@@ -24,7 +27,6 @@ export 'src/ai/mail_ai.dart';
 export 'src/ai/mail_rules.dart';
 export 'src/ai/prompts.dart';
 export 'src/ai/sanitize.dart';
-export 'src/ai/shared_ai.dart' show sharedAiSettingsFile, readSharedHelper, writeSharedHelper, sharedHelperAuto;
 export 'src/ai/tone.dart';
 export 'src/ai/word_diff.dart';
 export 'src/ai/action_log.dart';

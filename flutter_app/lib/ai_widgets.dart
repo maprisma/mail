@@ -5,9 +5,9 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
+import 'package:maprisma_ui/voice.dart';
 
 import 'app_look.dart';
-import 'mic_button.dart';
 import 'theme.dart';
 
 /// Opens Maprisma Settings › AI (where the shared helper and the Ask AI rules are set).

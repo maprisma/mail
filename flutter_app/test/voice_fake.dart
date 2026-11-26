@@ -9,7 +9,7 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import 'package:maprisma_mail/voice_input.dart';
+import 'package:maprisma_ui/voice.dart';
 
 final class FakeVoice {
   FakeVoice._(this.dir);

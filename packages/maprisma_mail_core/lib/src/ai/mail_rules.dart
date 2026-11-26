@@ -10,7 +10,7 @@
 ///   only and every data id off except staying local; a kind that isn't an object = all of it off.
 library;
 
-import 'shared_ai.dart';
+import 'package:maprisma_core_kit/ai.dart';
 
 const mailActions = ['mail.draft', 'mail.label', 'mail.archive', 'mail.flags', 'mail.move', 'mail.trash', 'mail.event', 'mail.reminder'];
 const mailData = ['mail.online', 'mail.attachments', 'mail.tone_samples'];

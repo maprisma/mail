@@ -6,7 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:maprisma_mail/app.dart';
 import 'package:maprisma_mail/skin.dart';
 import 'package:maprisma_mail/theme.dart';
-import 'package:maprisma_mail/window_style.dart';
+import 'package:maprisma_ui/window_style.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 
 import 'helpers.dart';

@@ -2,12 +2,12 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
+import 'package:maprisma_ui/settings.dart';
 
 import 'ai_widgets.dart';
 import 'app_look.dart';
 import 'labels.dart';
 import 'services.dart';
-import 'settings_widgets.dart';
 import 'skin.dart';
 import 'theme.dart';
 
