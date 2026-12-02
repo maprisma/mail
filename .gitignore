@@ -1,4 +1,5 @@
 build/
+dist/
 .dart_tool/
 pubspec_overrides.yaml
 *.pyc
