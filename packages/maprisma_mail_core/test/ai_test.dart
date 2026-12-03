@@ -352,6 +352,24 @@ void main() {
       expect(() => off.helperFor('a'), throwsA(isA<AiUnavailable>()));
     });
 
+    test('a chosen helper that is not ready is never replaced by another one', () async {
+      // Chosen and ready → used.
+      expect((await make(shared: {'helper': 'claude'}, ask: (id, _) async => id).helperFor('a')).id, 'claude');
+      // Chosen but not installed / unknown → not available, no fallback to the ready helpers.
+      for (final chosen in ['codex', 'pi:ollama/gone']) {
+        final ai = make(shared: {'helper': chosen}, ask: (id, _) async => id);
+        await expectLater(
+          ai.helperFor('a'),
+          throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('is not available')).having((e) => e.settings, 'settings', true)),
+        );
+      }
+      // Chosen online agent, but this account may only use a local model → refused, not the local one.
+      final local = make(mode: 'local', shared: {'helper': 'claude'}, ask: (id, _) async => id);
+      await expectLater(local.helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('Claude Code, the AI helper chosen'))));
+      // Automatic still takes the first ready helper.
+      expect((await make(shared: {'helper': 'auto'}, ask: (id, _) async => id).helperFor('a')).id, 'claude');
+    });
+
     test('reply and rewrite keep only the body', () async {
       final ai = make(ask: (_, prompt) async {
         expect(prompt, contains('<intent>'));

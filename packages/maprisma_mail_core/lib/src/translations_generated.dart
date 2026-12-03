@@ -528,6 +528,8 @@ const catalogs = <String, Map<String, String>>{
     "{0} waiting to be sent": "{0} warten auf den Versand",
     "{0} was left out: attachments may be {1} MB together": "{0} wurde weggelassen: Anhänge dürfen zusammen {1} MB groß sein",
     "{0} → {1}…": "{0} → {1}…",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, does not run on this PC, and this account may only use a local model.": "{0}, der in den Maprisma-Einstellungen › KI gewählte KI-Helfer, läuft nicht auf diesem PC, und dieses Konto darf nur ein lokales Modell nutzen.",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, der in den Maprisma-Einstellungen › KI gewählte KI-Helfer, ist nicht verfügbar.",
     "{0}: found in Maprisma Mail's list: sign in in your browser.": "{0}: in der Liste von Maprisma Mail gefunden: Melde dich im Browser an.",
     "{0}: servers found in {1}.": "{0}: Server gefunden in {1}."
   },
@@ -814,6 +816,8 @@ const catalogs = <String, Map<String, String>>{
     "{0} of {1} changes taken ({2})": "{0} of {1} changes taken ({2})",
     "{0} was left out: attachments may be {1} MB together": "{0} was left out: attachments may be {1} MB together",
     "{0} → {1}…": "{0} → {1}…",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, does not run on this PC, and this account may only use a local model.": "{0}, the AI helper chosen in Maprisma Settings › AI, does not run on this PC, and this account may only use a local model.",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.",
     "{0}: servers found in {1}.": "{0}: servers found in {1}."
   },
   "es": {
@@ -1344,6 +1348,8 @@ const catalogs = <String, Map<String, String>>{
     "{0} waiting to be sent": "{0} en espera de envío",
     "{0} was left out: attachments may be {1} MB together": "{0} se omitió: los adjuntos pueden sumar {1} MB",
     "{0} → {1}…": "{0} → {1}…",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, does not run on this PC, and this account may only use a local model.": "{0}, el asistente de IA elegido en Ajustes de Maprisma › IA, no se ejecuta en este PC, y esta cuenta solo puede usar un modelo local.",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, el asistente de IA elegido en Ajustes de Maprisma › IA, no está disponible.",
     "{0}: found in Maprisma Mail's list: sign in in your browser.": "{0}: encontrado en la lista de Maprisma Mail: inicia sesión en tu navegador.",
     "{0}: servers found in {1}.": "{0}: servidores encontrados en {1}."
   },
@@ -1875,6 +1881,8 @@ const catalogs = <String, Map<String, String>>{
     "{0} waiting to be sent": "{0} en attente d'envoi",
     "{0} was left out: attachments may be {1} MB together": "{0} a été omis : les pièces jointes ne peuvent dépasser {1} Mo au total",
     "{0} → {1}…": "{0} → {1}…",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, does not run on this PC, and this account may only use a local model.": "{0}, l'assistant IA choisi dans Paramètres Maprisma › IA, ne fonctionne pas sur ce PC, et ce compte ne peut utiliser qu'un modèle local.",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, l'assistant IA choisi dans Paramètres Maprisma › IA, n'est pas disponible.",
     "{0}: found in Maprisma Mail's list: sign in in your browser.": "{0} : trouvé dans la liste de Maprisma Mail : connecte-toi dans ton navigateur.",
     "{0}: servers found in {1}.": "{0} : serveurs trouvés dans {1}."
   },
@@ -2406,6 +2414,8 @@ const catalogs = <String, Map<String, String>>{
     "{0} waiting to be sent": "{0} in attesa di invio",
     "{0} was left out: attachments may be {1} MB together": "{0} è stato escluso: gli allegati possono essere {1} MB in tutto",
     "{0} → {1}…": "{0} → {1}…",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, does not run on this PC, and this account may only use a local model.": "{0}, l'assistente IA scelto in Impostazioni Maprisma › IA, non funziona su questo PC, e questo account può usare solo un modello locale.",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, l'assistente IA scelto in Impostazioni Maprisma › IA, non è disponibile.",
     "{0}: found in Maprisma Mail's list: sign in in your browser.": "{0}: trovato nell’elenco di Maprisma Mail: accedi nel browser.",
     "{0}: servers found in {1}.": "{0}: server trovati in {1}."
   },
@@ -2937,6 +2947,8 @@ const catalogs = <String, Map<String, String>>{
     "{0} waiting to be sent": "{0} wachten op verzending",
     "{0} was left out: attachments may be {1} MB together": "{0} is weggelaten: bijlagen mogen samen {1} MB zijn",
     "{0} → {1}…": "{0} → {1}…",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, does not run on this PC, and this account may only use a local model.": "{0}, de AI-helper die in Maprisma-instellingen › AI is gekozen, draait niet op deze pc, en dit account mag alleen een lokaal model gebruiken.",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, de AI-helper die in Maprisma-instellingen › AI is gekozen, is niet beschikbaar.",
     "{0}: found in Maprisma Mail's list: sign in in your browser.": "{0}: gevonden in de lijst van Maprisma Mail: meld je aan in je browser.",
     "{0}: servers found in {1}.": "{0}: servers gevonden in {1}."
   },
@@ -3468,6 +3480,8 @@ const catalogs = <String, Map<String, String>>{
     "{0} waiting to be sent": "Oczekuje na wysłanie: {0}",
     "{0} was left out: attachments may be {1} MB together": "Pominięto {0}: załączniki mogą mieć razem {1} MB",
     "{0} → {1}…": "{0} → {1}…",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, does not run on this PC, and this account may only use a local model.": "{0}, pomocnik AI wybrany w Ustawienia Maprisma › AI, nie działa na tym komputerze, a to konto może używać tylko modelu lokalnego.",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, pomocnik AI wybrany w Ustawienia Maprisma › AI, jest niedostępny.",
     "{0}: found in Maprisma Mail's list: sign in in your browser.": "{0}: znaleziono na liście Maprisma Mail: zaloguj się w przeglądarce.",
     "{0}: servers found in {1}.": "{0}: serwery znalezione w {1}."
   },
@@ -3999,6 +4013,8 @@ const catalogs = <String, Map<String, String>>{
     "{0} waiting to be sent": "{0} a aguardar envio",
     "{0} was left out: attachments may be {1} MB together": "{0} ficou de fora: os anexos podem ter {1} MB no total",
     "{0} → {1}…": "{0} → {1}…",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, does not run on this PC, and this account may only use a local model.": "{0}, o assistente de IA escolhido em Definições Maprisma › IA, não é executado neste PC, e esta conta só pode usar um modelo local.",
+    "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, o assistente de IA escolhido em Definições Maprisma › IA, não está disponível.",
     "{0}: found in Maprisma Mail's list: sign in in your browser.": "{0}: encontrado na lista do Maprisma Mail: inicie sessão no navegador.",
     "{0}: servers found in {1}.": "{0}: servidores encontrados em {1}."
   }

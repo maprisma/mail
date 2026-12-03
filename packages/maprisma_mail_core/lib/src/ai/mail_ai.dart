@@ -142,8 +142,21 @@ final class MailAi extends Notifier {
       }
       throw AiUnavailable(tr('No AI helper is installed and signed in (Maprisma Settings › AI).'), settings: true);
     }
+    // A chosen helper is used only while it is ready for this account, never replaced by another
+    // one (that could send the mail to an AI the user didn't choose). Checked here, so it holds
+    // whichever maprisma-kit resolves the choice.
     final choice = readSharedHelper(sharedSettingsFile);
-    final id = resolveSharedHelper(choice, [for (final s in ready) '${s['id']}'])!;
+    final readyIds = [for (final s in ready) '${s['id']}'];
+    if (choice.isNotEmpty && choice != sharedHelperAuto && !readyIds.contains(choice)) {
+      final chosen = states.where((s) => s['id'] == choice).firstOrNull;
+      final name = chosen == null ? choice : '${chosen['name']}';
+      if (mode == AccountAi.local && chosen != null && chosen['installed'] == true && chosen['signed_in'] == true) {
+        throw AiUnavailable(trf('{0}, the AI helper chosen in Maprisma Settings › AI, does not run on this PC, and this account may only use a local model.', [name]), settings: true);
+      }
+      throw AiUnavailable(trf('{0}, the AI helper chosen in Maprisma Settings › AI, is not available.', [name]), settings: true);
+    }
+    final id = resolveSharedHelper(choice, readyIds);
+    if (id == null) throw AiUnavailable(tr('No AI helper is installed and signed in (Maprisma Settings › AI).'), settings: true);
     final s = ready.firstWhere((x) => x['id'] == id);
     return (id: id, name: '${s['name']}', local: s['local'] == true);
   }

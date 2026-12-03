@@ -527,5 +527,7 @@
   "{0} was left out: attachments may be {1} MB together": "Pominięto {0}: załączniki mogą mieć razem {1} MB",
   "{0} → {1}…": "{0} → {1}…",
   "{0}: found in Maprisma Mail's list: sign in in your browser.": "{0}: znaleziono na liście Maprisma Mail: zaloguj się w przeglądarce.",
-  "{0}: servers found in {1}.": "{0}: serwery znalezione w {1}."
+  "{0}: servers found in {1}.": "{0}: serwery znalezione w {1}.",
+  "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, pomocnik AI wybrany w Ustawienia Maprisma › AI, jest niedostępny.",
+  "{0}, the AI helper chosen in Maprisma Settings › AI, does not run on this PC, and this account may only use a local model.": "{0}, pomocnik AI wybrany w Ustawienia Maprisma › AI, nie działa na tym komputerze, a to konto może używać tylko modelu lokalnego."
 }
