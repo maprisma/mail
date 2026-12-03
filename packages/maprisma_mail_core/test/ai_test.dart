@@ -366,6 +366,31 @@ void main() {
       expect(() => off.helperFor('a'), throwsA(isA<AiUnavailable>()));
     });
 
+    test('AI settings that cannot be read or name an unknown helper are not Automatic', () async {
+      for (final broken in ['not json', '[1]']) {
+        final ai = make(ask: (id, _) async => id);
+        File('${dir.path}/shared.json').writeAsStringSync(broken);
+        await expectLater(ai.helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('can’t be read')).having((e) => e.settings, 'settings', true)), reason: broken);
+      }
+      File('${dir.path}/real.json').writeAsStringSync('{"helper": "auto"}');
+      File('${dir.path}/shared.json').deleteSync();
+      Link('${dir.path}/shared.json').createSync('${dir.path}/real.json');
+      await expectLater(make(ask: (id, _) async => id).helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('can’t be read'))), reason: 'a link is not followed');
+      Link('${dir.path}/shared.json').deleteSync();
+      for (final odd in <Object>['a b', 3, ['claude']]) {
+        await expectLater(
+          make(shared: {'helper': odd}, ask: (id, _) async => id).helperFor('a'),
+          throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('not one Maprisma Mail knows'))),
+          reason: '$odd',
+        );
+      }
+      for (final auto in <Object?>[null, '', 'auto']) {
+        expect((await make(shared: {'helper': auto}, ask: (id, _) async => id).helperFor('a')).id, 'claude', reason: '$auto');
+      }
+      File('${dir.path}/shared.json').deleteSync();
+      expect((await make(ask: (id, _) async => id).helperFor('a')).id, 'claude', reason: 'no file: Automatic');
+    });
+
     test('a chosen helper that is not ready is never replaced by another one', () async {
       // Chosen and ready → used.
       expect((await make(shared: {'helper': 'claude'}, ask: (id, _) async => id).helperFor('a')).id, 'claude');

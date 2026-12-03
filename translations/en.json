@@ -283,5 +283,7 @@
   "{0} → {1}…": "{0} → {1}…",
   "{0}: servers found in {1}.": "{0}: servers found in {1}.",
   "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.",
-  "{0}, the AI helper chosen in Maprisma Settings › AI, is not a local model server, and this account may only use one.": "{0}, the AI helper chosen in Maprisma Settings › AI, is not a local model server, and this account may only use one."
+  "{0}, the AI helper chosen in Maprisma Settings › AI, is not a local model server, and this account may only use one.": "{0}, the AI helper chosen in Maprisma Settings › AI, is not a local model server, and this account may only use one.",
+  "The AI settings of Maprisma Settings can’t be read (~/.config/maprisma-ai/settings.json): nothing is sent to an AI until they can.": "The AI settings of Maprisma Settings can’t be read (~/.config/maprisma-ai/settings.json): nothing is sent to an AI until they can.",
+  "The AI helper chosen in Maprisma Settings › AI is not one Maprisma Mail knows: choose it again there.": "The AI helper chosen in Maprisma Settings › AI is not one Maprisma Mail knows: choose it again there."
 }

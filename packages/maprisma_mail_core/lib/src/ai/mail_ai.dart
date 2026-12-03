@@ -142,7 +142,18 @@ final class MailAi extends Notifier {
     // A chosen helper is used only while it is ready for this account, never replaced by another
     // one (that could send the mail to an AI the user didn't choose). Checked here, so it holds
     // whichever maprisma-kit resolves the choice.
-    final choice = readSharedHelper(sharedSettingsFile);
+    // Only a missing file, no helper, "" or "auto" is Automatic: a settings file that can't be
+    // read (broken, a link, refused) or a helper this version doesn't know never turns into
+    // Automatic (that could send the mail to an AI the user didn't choose).
+    final shared = readSharedObject(sharedSettingsFile);
+    if (shared == null) {
+      throw AiUnavailable(tr('The AI settings of Maprisma Settings can’t be read (~/.config/maprisma-ai/settings.json): nothing is sent to an AI until they can.'), settings: true);
+    }
+    final raw = shared['helper'];
+    if (raw != null && raw != '' && raw != sharedHelperAuto && !validSharedHelperId(raw)) {
+      throw AiUnavailable(tr('The AI helper chosen in Maprisma Settings › AI is not one Maprisma Mail knows: choose it again there.'), settings: true);
+    }
+    final choice = validSharedHelperId(raw) ? raw as String : sharedHelperAuto;
     final readyIds = [for (final s in ready) '${s['id']}'];
     if (choice.isNotEmpty && choice != sharedHelperAuto && !readyIds.contains(choice)) {
       final chosen = states.where((s) => s['id'] == choice).firstOrNull;

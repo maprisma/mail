@@ -529,5 +529,7 @@
   "{0}: found in Maprisma Mail's list: sign in in your browser.": "{0}: trovato nell’elenco di Maprisma Mail: accedi nel browser.",
   "{0}: servers found in {1}.": "{0}: server trovati in {1}.",
   "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, l'assistente IA scelto in Impostazioni Maprisma › IA, non è disponibile.",
-  "{0}, the AI helper chosen in Maprisma Settings › AI, is not a local model server, and this account may only use one.": "{0}, l'assistente IA scelto in Impostazioni Maprisma › IA, non è un server di modelli locale, e questo account può usare solo un server del genere."
+  "{0}, the AI helper chosen in Maprisma Settings › AI, is not a local model server, and this account may only use one.": "{0}, l'assistente IA scelto in Impostazioni Maprisma › IA, non è un server di modelli locale, e questo account può usare solo un server del genere.",
+  "The AI settings of Maprisma Settings can’t be read (~/.config/maprisma-ai/settings.json): nothing is sent to an AI until they can.": "Le impostazioni IA di Impostazioni Maprisma non si possono leggere (~/.config/maprisma-ai/settings.json): nulla viene inviato a un'IA finché non si potrà.",
+  "The AI helper chosen in Maprisma Settings › AI is not one Maprisma Mail knows: choose it again there.": "Maprisma Mail non conosce l'assistente IA scelto in Impostazioni Maprisma › IA: sceglilo di nuovo lì."
 }
