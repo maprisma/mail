@@ -67,7 +67,7 @@ The steps of [proposal.md](proposal.md) (decisions of 2026-11-13 at its top).
 ## Step 3 in detail (2026-11-15)
 
 - **Helper:** Maprisma Theme's `AskRunner` copied into `packages/maprisma_mail_core/lib/src/ai/` (shared helper
-  from Maprisma Settings › AI, local models through pi/Hermes, Codex in bubblewrap, no tools, private work
+  from Maprisma Settings › AI, pi/Hermes on local models (agents, never "local" for the rules below), Codex in bubblewrap, no tools, private work
   folder, time/size limits). `tools/gen-helpers` refreshes the built-in helpers catalog.
 - **Sanitiser** (`ai/sanitize.dart`): the plain part, else the visible text of omamail's tree (omamail's
   `body.text` for HTML is a naive tag strip that keeps hidden text, so it is not used); hidden-HTML tricks,
@@ -87,7 +87,11 @@ The steps of [proposal.md](proposal.md) (decisions of 2026-11-13 at its top).
   exact prompts (memory only); optional 24-hour debug log `ai-log.jsonl` (0600).
 - **Rules:** Mail's part of Maprisma Settings' docs/ask-ai-rules.md (`ai/mail_rules.dart`): `mail.draft`
   gates taking AI text (checked again when the text changes, logged to the shared actions log);
-  `mail.online` off or an account set to "Local model only" = local models only; "Off" = no AI.
+  `mail.online` off or an account set to "Local model only" = local model servers only (`llama:` /
+  `ollama:` / `lmstudio:` ids; an AI agent such as pi or Hermes never counts as local, whatever model it
+  runs — Mail lists no such server yet, so these accounts have no AI for now); "Off" = no AI. A helper
+  chosen in Maprisma Settings › AI that isn't ready for the account is "not available", never replaced
+  (2026-12-04).
   The other `mail.*` actions are for step 4's chips.
 - Not yet: Ask AI sheet and chips (step 4), [Add event]/[Remind me] from a summary (step 4, needs the
   calendar hand-off), attachments (`mail.attachments`, off by default).

@@ -60,6 +60,12 @@ final class AiUnavailable implements Exception {
   String toString() => message;
 }
 
+/// Whether [id] is a local model server Mail talks to itself over loopback (`llama:` /
+/// `ollama:` / `lmstudio:`). An AI agent (pi, Hermes, a CLI) is never local, whatever model it
+/// runs (`pi:<provider>/<model>` included): a local-only account never uses one. Maprisma Mail
+/// lists no such server yet, so a local-only account has no AI for now.
+bool _isLocalServer(String id) => id.startsWith('llama:') || id.startsWith('ollama:') || id.startsWith('lmstudio:');
+
 /// A helper that can answer, as the account may use it.
 typedef ReadyHelper = ({String id, String name, bool local});
 
@@ -131,17 +137,8 @@ final class MailAi extends Notifier {
     final states = await helperStatesCached();
     final ready = [
       for (final s in states)
-        if (s['installed'] == true && s['signed_in'] == true && (mode == AccountAi.helper || s['local'] == true)) s,
+        if (s['installed'] == true && s['signed_in'] == true && (mode == AccountAi.helper || _isLocalServer('${s['id']}'))) s,
     ];
-    if (ready.isEmpty) {
-      if (mode == AccountAi.local) {
-        throw AiUnavailable(
-          r.online ? tr('No local model is set up, and this account may only use one.') : tr('Sending mail to online AI is switched off in Maprisma Settings › AI, and no local model is set up.'),
-          settings: !r.online,
-        );
-      }
-      throw AiUnavailable(tr('No AI helper is installed and signed in (Maprisma Settings › AI).'), settings: true);
-    }
     // A chosen helper is used only while it is ready for this account, never replaced by another
     // one (that could send the mail to an AI the user didn't choose). Checked here, so it holds
     // whichever maprisma-kit resolves the choice.
@@ -151,14 +148,25 @@ final class MailAi extends Notifier {
       final chosen = states.where((s) => s['id'] == choice).firstOrNull;
       final name = chosen == null ? choice : '${chosen['name']}';
       if (mode == AccountAi.local && chosen != null && chosen['installed'] == true && chosen['signed_in'] == true) {
-        throw AiUnavailable(trf('{0}, the AI helper chosen in Maprisma Settings › AI, does not run on this PC, and this account may only use a local model.', [name]), settings: true);
+        throw AiUnavailable(trf('{0}, the AI helper chosen in Maprisma Settings › AI, is not a local model server, and this account may only use one.', [name]), settings: true);
       }
       throw AiUnavailable(trf('{0}, the AI helper chosen in Maprisma Settings › AI, is not available.', [name]), settings: true);
+    }
+    if (ready.isEmpty) {
+      if (mode == AccountAi.local) {
+        throw AiUnavailable(
+          r.online
+              ? tr('No local model server is set up for Maprisma Mail, and this account may only use one. AI agents such as pi or Hermes never count as local, whatever model they run.')
+              : tr('Sending mail to online AI is switched off in Maprisma Settings › AI, and no local model server is set up for Maprisma Mail. AI agents such as pi or Hermes never count as local, whatever model they run.'),
+          settings: !r.online,
+        );
+      }
+      throw AiUnavailable(tr('No AI helper is installed and signed in (Maprisma Settings › AI).'), settings: true);
     }
     final id = resolveSharedHelper(choice, readyIds);
     if (id == null) throw AiUnavailable(tr('No AI helper is installed and signed in (Maprisma Settings › AI).'), settings: true);
     final s = ready.firstWhere((x) => x['id'] == id);
-    return (id: id, name: '${s['name']}', local: s['local'] == true);
+    return (id: id, name: '${s['name']}', local: _isLocalServer(id));
   }
 
   /// The cached summary of [threadKey] at its latest message [latestId].

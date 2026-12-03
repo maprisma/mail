@@ -303,7 +303,7 @@ void main() {
     setUp(() => dir = Directory.systemTemp.createTempSync('mail-ai-'));
     tearDown(() => dir.deleteSync(recursive: true));
 
-    MailAi make({String mode = 'helper', Object? shared, required Future<String> Function(String, String) ask}) {
+    MailAi make({String mode = 'helper', Object? shared, List<Map<String, dynamic>> extraStates = const [], required Future<String> Function(String, String) ask}) {
       final file = '${dir.path}/shared.json';
       if (shared != null) File(file).writeAsStringSync(jsonEncode(shared));
       return MailAi(
@@ -317,6 +317,7 @@ void main() {
         statesOverride: () => [
           {'id': 'claude', 'name': 'Claude Code', 'installed': true, 'signed_in': true, 'local': false},
           {'id': 'pi:llama/qwen', 'name': 'pi · qwen', 'installed': true, 'signed_in': true, 'local': true},
+          for (final s in extraStates) s,
         ],
       );
     }
@@ -345,9 +346,22 @@ void main() {
       expect(File(ai.debugLogFile).statSync().modeString(), 'rw-------');
     });
 
-    test('online off → the local model; account off → refused', () async {
+    test('online off → only a local model server, never an agent; account off → refused', () async {
+      // pi on a local model is an agent: it never counts as local.
       final ai = make(shared: {'ask_ai': {'data': {'mail.online': false}}}, ask: (id, _) async => id);
-      expect((await ai.helperFor('a')).id, 'pi:llama/qwen');
+      await expectLater(ai.helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('never count as local'))));
+      final local = make(mode: 'local', shared: {}, ask: (id, _) async => id);
+      await expectLater(local.helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.settings, 'settings', false)));
+      final hermes = {'id': 'hermes', 'name': 'Hermes · qwen', 'installed': true, 'signed_in': true, 'local': true};
+      final server = {'id': 'ollama:qwen', 'name': 'Ollama · qwen', 'installed': true, 'signed_in': true, 'local': true};
+      expect((await make(mode: 'local', extraStates: [hermes, server], ask: (id, _) async => id).helperFor('a')), (id: 'ollama:qwen', name: 'Ollama · qwen', local: true));
+      expect((await make(mode: 'local', extraStates: [hermes], ask: (id, _) async => id).helperFor('a').then((h) => h.id, onError: (_) => 'none')), 'none');
+      // A chosen agent with a local model is refused for a local-only account, not replaced.
+      await expectLater(
+        make(mode: 'local', shared: {'helper': 'pi:llama/qwen'}, extraStates: [server], ask: (id, _) async => id).helperFor('a'),
+        throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('is not a local model server'))),
+      );
+      expect((await make(shared: {'helper': 'pi:llama/qwen'}, ask: (id, _) async => id).helperFor('a')).local, isFalse, reason: 'an agent is never shown as on this PC');
       final off = make(mode: 'off', ask: (id, _) async => id);
       expect(() => off.helperFor('a'), throwsA(isA<AiUnavailable>()));
     });

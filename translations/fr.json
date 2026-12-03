@@ -196,7 +196,7 @@
   "No Google client ID found (it ends in .apps.googleusercontent.com).": "Aucun ID client Google trouvé (il se termine par .apps.googleusercontent.com).",
   "No JMAP server answered. Enter the server yourself.": "Aucun serveur JMAP n'a répondu. Saisissez le serveur manuellement.",
   "No account yet": "Pas encore de compte",
-  "No local model is set up, and this account may only use one.": "Aucun modèle local n'est configuré, et ce compte ne peut utiliser qu'un modèle local.",
+  "No local model server is set up for Maprisma Mail, and this account may only use one. AI agents such as pi or Hermes never count as local, whatever model they run.": "Aucun serveur de modèle local n'est configuré pour Maprisma Mail, et ce compte ne peut utiliser qu'un tel serveur. Les agents IA comme pi ou Hermes ne comptent jamais comme locaux, quel que soit le modèle qu'ils utilisent.",
   "No messages": "Aucun message",
   "No password is saved for this account. Add it again.": "Aucun mot de passe n'est enregistré pour ce compte. Ajoutez-le de nouveau.",
   "No sent mail found.": "Aucun courrier envoyé trouvé.",
@@ -284,7 +284,7 @@
   "Send through Microsoft Graph": "Envoyer par Microsoft Graph",
   "Send to the AI": "Envoyer à l'IA",
   "Sending in {0} s — Alt+Z takes it back": "Envoi dans {0} s — Alt+Z le rappelle",
-  "Sending mail to online AI is switched off in Maprisma Settings › AI, and no local model is set up.": "L'envoi du courrier à une IA en ligne est désactivé dans Paramètres Maprisma › IA, et aucun modèle local n'est configuré.",
+  "Sending mail to online AI is switched off in Maprisma Settings › AI, and no local model server is set up for Maprisma Mail. AI agents such as pi or Hermes never count as local, whatever model they run.": "L'envoi de mails à une IA en ligne est désactivé dans Paramètres Maprisma › IA, et aucun serveur de modèle local n'est configuré pour Maprisma Mail. Les agents IA comme pi ou Hermes ne comptent jamais comme locaux, quel que soit le modèle qu'ils utilisent.",
   "Sending mail to online AI is switched off in Maprisma Settings › AI: only local models are used.": "L'envoi du courrier à une IA en ligne est désactivé dans Paramètres Maprisma › IA : seuls les modèles locaux sont utilisés.",
   "Sending tone samples is switched off in Maprisma Settings › AI.": "L'envoi d'extraits de ton est désactivé dans Paramètres Maprisma › IA.",
   "Sending…": "Envoi…",
@@ -529,5 +529,5 @@
   "{0}: found in Maprisma Mail's list: sign in in your browser.": "{0} : trouvé dans la liste de Maprisma Mail : connecte-toi dans ton navigateur.",
   "{0}: servers found in {1}.": "{0} : serveurs trouvés dans {1}.",
   "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, l'assistant IA choisi dans Paramètres Maprisma › IA, n'est pas disponible.",
-  "{0}, the AI helper chosen in Maprisma Settings › AI, does not run on this PC, and this account may only use a local model.": "{0}, l'assistant IA choisi dans Paramètres Maprisma › IA, ne fonctionne pas sur ce PC, et ce compte ne peut utiliser qu'un modèle local."
+  "{0}, the AI helper chosen in Maprisma Settings › AI, is not a local model server, and this account may only use one.": "{0}, l'assistant IA choisi dans Paramètres Maprisma › IA, n'est pas un serveur de modèle local, et ce compte ne peut utiliser qu'un tel serveur."
 }
