@@ -216,9 +216,9 @@ class MailSettingsPage extends StatelessWidget {
           key: const ValueKey('settings-ai-helper'),
           title: tr('AI helper'),
           description: rules.broken
-              ? tr('The Ask AI rules in Maprisma Settings cannot be read: only local models, no AI changes.')
+              ? tr('The Ask AI rules in Maprisma Settings cannot be read: no AI changes, and mail may only go to a local model server (llama.cpp or LM Studio, talked to by Maprisma Mail itself), which Maprisma Mail has no connection to yet: no AI for now.')
               : !rules.online
-                  ? tr('Sending mail to online AI is switched off in Maprisma Settings › AI: only local models are used.')
+                  ? tr('Sending mail to online AI is switched off in Maprisma Settings › AI: mail may only go to a local model server (llama.cpp or LM Studio, talked to by Maprisma Mail itself), which Maprisma Mail has no connection to yet: no AI for now. Ollama and AI agents never count as local.')
                   : tr('The one chosen in Maprisma Settings › AI, shared by every Maprisma app.'),
           trailing: TextButton(key: const ValueKey('settings-ai-open'), onPressed: openAiRules, child: Text(tr('Open'))),
         ),

@@ -13,11 +13,16 @@
 ///   private folder checked against 64 MiB and its answer read up to 256 KiB.
 /// - Sign-in is judged only by whether a credentials file exists or an API key
 ///   variable is set; their content is never read.
-/// - Local models (pi's loopback providers, Hermes's local default): run with
+/// - Model servers on this PC (pi's loopback providers, Hermes's loopback default): run with
 ///   `--offline`; their port is used only when every listening socket on it
 ///   belongs to this user or a system service (asked from the kernel over
-///   netlink sock_diag, as `ss` does); their user unit is started when they do
-///   not answer; a model an Ask loaded is unloaded again on request.
+///   netlink sock_diag, as `ss` does); a server that does not answer is an error ("Ollama is
+///   not running"), nothing is started for an Ask and the question is sent once; a model an Ask
+///   loaded is unloaded again on request. They are never "local" (`local` false,
+///   `model_server` true): pi and Hermes are AI agents, and Ollama can forward a question to a
+///   cloud model, so Maprisma Mail does not promise that a question stays on this PC
+///   (maprisma-kit 0.3.3: only direct llama-server / LM Studio ids are local, and Mail has no
+///   such direct connection yet).
 /// - Every other agent of Maprisma's helpers catalog (helpers_catalog.dart) that
 ///   is installed: run by the catalog's `ask` argv (one answer on stdout, no
 ///   tools or read-only), the same private folder and limits; its sign-in is
@@ -247,7 +252,9 @@ Helper? helperFor(String id) {
 typedef LocalModel = ({String provider, String model, String host, int port});
 
 const localHosts = {'127.0.0.1', 'localhost', '::1'};
-const localUnits = {8080: 'llama-server.service', 11434: 'ollama.service'};
+
+/// Ollama's port; a provider on it (or named so) is called Ollama when its server is down.
+const ollamaPort = 11434;
 final _name = RegExp(r'^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$');
 final _notChat = RegExp(
   r'tts|whisper|embed|rerank|tokenizer|mmproj|clip|vae|diffusion|flux|sdxl|stable-?diffusion|speech|asr|vision-encoder',
@@ -259,6 +266,12 @@ final _notChat = RegExp(
   if (url == null || !localHosts.contains(url.host)) return null;
   return (url.host, url.hasPort ? url.port : (url.scheme == 'https' ? 443 : 80));
 }
+
+/// Why an Ask on [m] cannot run while its server does not answer: "Ollama is not running" for a
+/// provider on Ollama's port or named so, else "the local model server (`provider`) is not running".
+String serverDownMessage(LocalModel m) => m.port == ollamaPort || m.provider.toLowerCase().contains('ollama')
+    ? tr("Ollama is not running")
+    : trf("the local model server ({0}) is not running", [m.provider]);
 
 String localHelperId(LocalModel m) => 'pi:${m.provider}/${m.model}';
 String localKey(LocalModel m) => '${m.host}|${m.port}|${m.model}';
@@ -366,20 +379,22 @@ Future<List<Map<String, dynamic>>> helperStates(String home, Map<String, String>
         h.env.any((e) => (environment[e] ?? '').isNotEmpty) ||
         h.files.any((f) => FileSystemEntity.typeSync(p.join(home, f), followLinks: false) != FileSystemEntityType.notFound);
     var name = h.name;
-    var local = false;
+    // runs on a model server on this PC (needs no sign-in), but is never "local": an AI agent
+    var modelServer = false;
     if (h.id == 'pi' && pi?.model != null) {
       name = 'pi · ${pi!.model}';
-      local = piLocalDefault;
+      modelServer = piLocalDefault;
     } else if (h.id == 'hermes' && hermes?.model != null) {
       name = 'Hermes · ${hermes!.model}';
-      local = hermes.local != null;
+      modelServer = hermes.local != null;
     }
     out.add({
       'id': h.id,
       'name': name,
       'installed': installed,
-      'signed_in': installed && (signedIn || local),
-      'local': local,
+      'signed_in': installed && (signedIn || modelServer),
+      'local': false,
+      'model_server': modelServer,
       'login': h.login,
       'note': h.jail != null && !jail && found[h.argv.first] != null ? 'Needs bubblewrap (bwrap) to run jailed.' : h.note,
       'verified': h.verified,
@@ -392,16 +407,22 @@ Future<List<Map<String, dynamic>>> helperStates(String home, Map<String, String>
       'name': 'pi · ${m.model}',
       'installed': true,
       'signed_in': true,
-      'local': true,
+      'local': false,
+      'model_server': true,
       'login': '',
-      'note': trf("On this PC ({0}): no tokens, nothing leaves the computer.", [m.provider]),
+      'note': '${trf("Your model server ({0}) through pi.", [m.provider])} $notLocalNote',
       'verified': true,
     });
   }
   return out;
 }
 
-/// The local model a helper runs on, or null (an online agent, or unknown).
+/// Why a helper on a model server of this PC is not promised to stay on it (its note).
+String get notLocalNote => tr(
+  "Ollama can forward a question to a cloud model, and an AI agent can switch to an online one, so Maprisma Mail does not promise that it stays on this PC.",
+);
+
+/// The model server a helper runs on (on this PC), or null (an online agent, or unknown).
 LocalModel? localModelOf(String? helperId, String home) {
   if (helperId == null) return null;
   if (helperId == 'pi' || helperId.startsWith('pi:')) {
@@ -811,7 +832,8 @@ Future<int> folderSize(String folder, {int maxEntries = 2000}) async {
 }
 
 /// One Ask at a time: the agent in a private folder, bounded in time,
-/// output and disk; local models' servers started and their loads tracked.
+/// output and disk; the loads of models on this PC's model servers tracked (a server is never
+/// started for an Ask).
 final class AskRunner {
   AskRunner({required this.home, required this.environment});
   final String home;
@@ -909,33 +931,11 @@ final class AskRunner {
     return job.then((_) => done, onError: (_) => done);
   }
 
-  /// The model's server answers and is the user's (or a system service's),
-  /// or its user unit is started and waited for (up to a minute).
-  Future<void> ensureLocalServer(LocalModel m, {Duration wait = const Duration(seconds: 60)}) async {
-    if (await _portOpen(m.host, m.port)) {
-      if (portIsTrusted(m.port) != true) throw AskError(trf("port {0} is not your model server: not used", [m.port]));
-      return;
-    }
-    final unit = localUnits[m.port];
-    final systemctl = which('systemctl', environment);
-    if (unit == null || systemctl == null) throw AskError(trf("the local model server ({0}) is not running", [m.provider]));
-    final (code, _) = await runBounded(
-      [systemctl, '--user', 'start', '--no-block', unit],
-      timeout: const Duration(seconds: 10),
-      environment: environment,
-      includeParentEnvironment: false,
-    );
-    if (code == null) throw AskError(trf("could not start {0}", [unit]));
-    final end = DateTime.now().add(wait);
-    while (DateTime.now().isBefore(end)) {
-      if (_cancelled) throw AskError('cancelled');
-      if (await _portOpen(m.host, m.port)) {
-        if (portIsTrusted(m.port) != true) throw AskError(trf("port {0} is not your model server: not used", [m.port]));
-        return;
-      }
-      await Future<void>.delayed(const Duration(milliseconds: 500));
-    }
-    throw AskError(trf("{0} did not answer", [unit]));
+  /// The model's server answers and is the user's (or a system service's); otherwise an error
+  /// ("Ollama is not running"). Nothing is started for an Ask (no `systemctl --user start`).
+  Future<void> ensureLocalServer(LocalModel m) async {
+    if (!await _portOpen(m.host, m.port)) throw AskError(serverDownMessage(m));
+    if (portIsTrusted(m.port) != true) throw AskError(trf("port {0} is not your model server: not used", [m.port]));
   }
 
   Future<String> _runHelper(Helper helper, List<String> extra, String prompt, Duration timeout, {bool web = false}) async {

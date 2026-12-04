@@ -316,7 +316,7 @@ void main() {
         askOverride: ask,
         statesOverride: () => [
           {'id': 'claude', 'name': 'Claude Code', 'installed': true, 'signed_in': true, 'local': false},
-          {'id': 'pi:llama/qwen', 'name': 'pi · qwen', 'installed': true, 'signed_in': true, 'local': true},
+          {'id': 'pi:llama/qwen', 'name': 'pi · qwen', 'installed': true, 'signed_in': true, 'local': false, 'model_server': true},
           for (final s in extraStates) s,
         ],
       );
@@ -352,9 +352,21 @@ void main() {
       await expectLater(ai.helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('never count as local'))));
       final local = make(mode: 'local', shared: {}, ask: (id, _) async => id);
       await expectLater(local.helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.settings, 'settings', false)));
-      final hermes = {'id': 'hermes', 'name': 'Hermes · qwen', 'installed': true, 'signed_in': true, 'local': true};
-      final server = {'id': 'ollama:qwen', 'name': 'Ollama · qwen', 'installed': true, 'signed_in': true, 'local': true};
-      expect((await make(mode: 'local', extraStates: [hermes, server], ask: (id, _) async => id).helperFor('a')), (id: 'ollama:qwen', name: 'Ollama · qwen', local: true));
+      final hermes = {'id': 'hermes', 'name': 'Hermes · qwen', 'installed': true, 'signed_in': true, 'model_server': true};
+      // Ollama is never local (it can forward a question to a cloud model): a local-only account
+      // never sends mail to it, chosen or Automatic.
+      final ollama = {'id': 'ollama:qwen', 'name': 'Ollama · qwen', 'installed': true, 'signed_in': true};
+      await expectLater(
+        make(mode: 'local', extraStates: [hermes, ollama], ask: (id, _) async => fail('nothing may be sent')).helperFor('a'),
+        throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('Ollama and AI agents such as pi or Hermes never count as local'))),
+      );
+      await expectLater(
+        make(mode: 'local', shared: {'helper': 'ollama:qwen'}, extraStates: [ollama], ask: (id, _) async => fail('nothing may be sent')).helperFor('a'),
+        throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('Ollama · qwen, the AI helper chosen in Maprisma Settings › AI, is not a local model server'))),
+      );
+      // Only a direct llama-server / LM Studio id would count (Mail lists none yet).
+      final server = {'id': 'lmstudio:qwen', 'name': 'LM Studio · qwen', 'installed': true, 'signed_in': true};
+      expect((await make(mode: 'local', shared: {}, extraStates: [hermes, ollama, server], ask: (id, _) async => id).helperFor('a')), (id: 'lmstudio:qwen', name: 'LM Studio · qwen', local: true));
       expect((await make(mode: 'local', extraStates: [hermes], ask: (id, _) async => id).helperFor('a').then((h) => h.id, onError: (_) => 'none')), 'none');
       // A chosen agent with a local model is refused for a local-only account, not replaced.
       await expectLater(
@@ -407,6 +419,41 @@ void main() {
       await expectLater(local.helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('Claude Code, the AI helper chosen'))));
       // Automatic still takes the first ready helper.
       expect((await make(shared: {'helper': 'auto'}, ask: (id, _) async => id).helperFor('a')).id, 'claude');
+    });
+
+    test('Automatic is local first (maprisma-kit 0.3.3): llama-server / LM Studio, then Ollama, agents last', () async {
+      final ollama = {'id': 'ollama:qwen', 'name': 'Ollama · qwen', 'installed': true, 'signed_in': true};
+      final llama = {'id': 'llama:gemma', 'name': 'llama · gemma', 'installed': true, 'signed_in': true};
+      expect((await make(extraStates: [ollama, llama], ask: (id, _) async => id).helperFor('a')), (id: 'llama:gemma', name: 'llama · gemma', local: true));
+      final h = await make(extraStates: [ollama], ask: (id, _) async => id).helperFor('a');
+      expect(h, (id: 'ollama:qwen', name: 'Ollama · qwen', local: false), reason: 'Ollama before agents, but never local');
+    });
+
+    test('pi on a model server: never "on this PC", its server never started, down = "Ollama is not running"', () async {
+      final bin = Directory('${dir.path}/bin')..createSync();
+      void exe(String name, String body) {
+        File('${bin.path}/$name').writeAsStringSync('#!/bin/sh\n$body\n');
+        Process.runSync('chmod', ['755', '${bin.path}/$name']);
+      }
+
+      final probe = await ServerSocket.bind('127.0.0.1', 0);
+      final port = probe.port;
+      await probe.close();
+      exe('pi', r'echo ran > "$HOME/pi-ran"');
+      exe('systemctl', r'echo "$@" > "$HOME/systemctl-ran"');
+      Directory('${dir.path}/.pi/agent').createSync(recursive: true);
+      File('${dir.path}/.pi/agent/models.json').writeAsStringSync('{"providers": {"ollama": {"baseUrl": "http://127.0.0.1:$port/v1", "models": [{"id": "qwen3"}]}}}');
+      final env = {'PATH': '${bin.path}:/usr/bin:/bin', 'HOME': dir.path};
+      final states = {for (final s in await helperStates(dir.path, env)) s['id']: s};
+      final pi = states['pi:ollama/qwen3']!;
+      expect(pi['local'], isFalse);
+      expect(pi['model_server'], isTrue);
+      expect(pi['note'], contains('does not promise that it stays on this PC'));
+      expect(pi['note'], isNot(contains('nothing leaves')));
+      final runner = AskRunner(home: dir.path, environment: env);
+      await expectLater(runner.run('pi:ollama/qwen3', 'mail text'), throwsA(isA<AskError>().having((e) => e.message, 'message', 'Ollama is not running')));
+      expect(File('${dir.path}/systemctl-ran').existsSync(), isFalse, reason: 'no model service is started for an Ask');
+      expect(File('${dir.path}/pi-ran').existsSync(), isFalse);
     });
 
     test('reply and rewrite keep only the body', () async {

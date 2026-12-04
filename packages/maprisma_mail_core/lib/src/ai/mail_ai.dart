@@ -60,11 +60,14 @@ final class AiUnavailable implements Exception {
   String toString() => message;
 }
 
-/// Whether [id] is a local model server Mail talks to itself over loopback (`llama:` /
-/// `ollama:` / `lmstudio:`). An AI agent (pi, Hermes, a CLI) is never local, whatever model it
-/// runs (`pi:<provider>/<model>` included): a local-only account never uses one. Maprisma Mail
-/// lists no such server yet, so a local-only account has no AI for now.
-bool _isLocalServer(String id) => id.startsWith('llama:') || id.startsWith('ollama:') || id.startsWith('lmstudio:');
+// "Local" is maprisma-kit 0.3.3's isLocalServerHelperId: only a llama-server (`llama:`) or LM
+// Studio (`lmstudio:`) model server an app talks to itself over loopback. Never Ollama
+// (`ollama:`: it can forward a question to a cloud model, and its /api/chat takes a bare model
+// name with no local-only switch) and never an AI agent (pi, Hermes, a CLI), whatever model it
+// runs (`pi:<provider>/<model>` included). A local-only account (or every account while
+// `mail.online` is off) never sends mail to anything else. Maprisma Mail has no direct llama.cpp
+// / LM Studio client yet and lists no such server, so these accounts have no AI for now and say
+// why (fail closed).
 
 /// A helper that can answer, as the account may use it.
 typedef ReadyHelper = ({String id, String name, bool local});
@@ -134,10 +137,12 @@ final class MailAi extends Notifier {
     final r = rules;
     final mode = effectiveAccountAi(accountAiFrom(accountSetting(accountId)), r);
     if (mode == AccountAi.off) throw AiUnavailable(tr('AI is off for this account (Settings › AI in Maprisma Mail).'));
-    final states = await helperStatesCached();
+    // Automatic's order of every Maprisma app (llama-server / LM Studio, then Ollama, AI agents
+    // last); resolveSharedHelper below picks in the same order.
+    final states = automaticSharedOrder(await helperStatesCached());
     final ready = [
       for (final s in states)
-        if (s['installed'] == true && s['signed_in'] == true && (mode == AccountAi.helper || _isLocalServer('${s['id']}'))) s,
+        if (s['installed'] == true && s['signed_in'] == true && (mode == AccountAi.helper || isLocalServerHelperId('${s['id']}'))) s,
     ];
     // A chosen helper is used only while it is ready for this account, never replaced by another
     // one (that could send the mail to an AI the user didn't choose). Checked here, so it holds
@@ -167,8 +172,8 @@ final class MailAi extends Notifier {
       if (mode == AccountAi.local) {
         throw AiUnavailable(
           r.online
-              ? tr('No local model server is set up for Maprisma Mail, and this account may only use one. AI agents such as pi or Hermes never count as local, whatever model they run.')
-              : tr('Sending mail to online AI is switched off in Maprisma Settings › AI, and no local model server is set up for Maprisma Mail. AI agents such as pi or Hermes never count as local, whatever model they run.'),
+              ? tr('This account may only use a local model server (llama.cpp or LM Studio, talked to by Maprisma Mail itself), and Maprisma Mail has no such connection yet, so it has no AI for now. Ollama and AI agents such as pi or Hermes never count as local: they can pass a question on to a cloud model.')
+              : tr('Sending mail to online AI is switched off in Maprisma Settings › AI. Only a local model server (llama.cpp or LM Studio, talked to by Maprisma Mail itself) could be used, and Maprisma Mail has no such connection yet, so there is no AI for now. Ollama and AI agents such as pi or Hermes never count as local: they can pass a question on to a cloud model.'),
           settings: !r.online,
         );
       }
@@ -177,7 +182,7 @@ final class MailAi extends Notifier {
     final id = resolveSharedHelper(choice, readyIds);
     if (id == null) throw AiUnavailable(tr('No AI helper is installed and signed in (Maprisma Settings › AI).'), settings: true);
     final s = ready.firstWhere((x) => x['id'] == id);
-    return (id: id, name: '${s['name']}', local: _isLocalServer(id));
+    return (id: id, name: '${s['name']}', local: isLocalServerHelperId(id));
   }
 
   /// The cached summary of [threadKey] at its latest message [latestId].
