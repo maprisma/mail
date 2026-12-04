@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -215,19 +216,22 @@ class MailSettingsPage extends StatelessWidget {
         SettingsItem(
           key: const ValueKey('settings-ai-helper'),
           title: tr('AI helper'),
-          description: rules.broken
-              ? tr('The Ask AI rules in Maprisma Settings cannot be read: no AI changes, and mail may only go to a local model server (llama.cpp or LM Studio, talked to by Maprisma Mail itself), which Maprisma Mail has no connection to yet: no AI for now.')
+          description: services.settings.aiAccountSetting('') == aiSettingsUnreadable
+              ? tr('Maprisma Mail’s settings (~/.config/maprisma-mail/settings.json) can’t be read: no mail goes to an AI until they can.')
+              : rules.broken
+              ? tr('The Ask AI rules in Maprisma Settings cannot be read: no mail goes to an AI until they can.')
               : !rules.online
-                  ? tr('Sending mail to online AI is switched off in Maprisma Settings › AI: mail may only go to a local model server (llama.cpp or LM Studio, talked to by Maprisma Mail itself), which Maprisma Mail has no connection to yet: no AI for now. Ollama and AI agents never count as local.')
-                  : tr('The one chosen in Maprisma Settings › AI, shared by every Maprisma app.'),
+                  ? tr('Use online AI helpers is off in Maprisma Settings › AI: mail goes only to helpers you approved in Settings › AI in Maprisma Mail.')
+                  : tr('The one chosen in Maprisma Settings › AI, shared by every Maprisma app. Mail goes to a helper only after you approved it here.'),
           trailing: TextButton(key: const ValueKey('settings-ai-open'), onPressed: openAiRules, child: Text(tr('Open'))),
         ),
         for (final a in mail.accounts)
           SettingsChoice<String>(
             key: ValueKey('settings-ai-account-${a.id}'),
             title: trf('AI for {0}', [a.title]),
-            value: '${modes[a.id] ?? 'helper'}',
-            choices: [('helper', tr('AI helper')), ('local', tr('Local model only')), ('off', tr('Off'))],
+            // 0.10.2's 'local' is shown (and works) as 'approved'; its approvals start empty
+            value: switch (modes[a.id]) { 'off' => 'off', 'local' || 'approved' => 'approved', _ => 'helper' },
+            choices: [('helper', tr('AI helper (asks before the first mail to it)')), ('approved', tr('Only helpers I approved')), ('off', tr('Off'))],
             onChanged: (v) => onSetting('ai_accounts', {...modes, a.id: v}),
           ),
         SettingsChoice<String>(
@@ -237,6 +241,7 @@ class MailSettingsPage extends StatelessWidget {
           choices: [('mine', tr('My tone')), ('direct', tr('Direct')), ('warm', tr('Warm')), ('formal', tr('Formal'))],
           onChanged: (v) => onSetting('ai_tone', v),
         ),
+        _ApprovalsRow(ai: ai),
         if (mail.account != null) _ToneRow(key: ValueKey('settings-tone-${mail.account!.id}'), ai: ai, mail: mail, account: mail.account!),
         SettingsToggle(
           key: const ValueKey('settings-ai-debug'),
@@ -312,9 +317,11 @@ class _ToneRowState extends State<_ToneRow> {
         error = tr('No sent mail found.');
         return;
       }
-      final chosen = await reviewToneSnippets(context, snippets);
-      if (chosen == null) return;
-      await widget.ai.refineTone(widget.account.id, chosen);
+      final next = await widget.ai.nextHelper(widget.account.id);
+      if (!mounted) return;
+      final chosen = await reviewToneSnippets(context, snippets, helper: next);
+      if (chosen == null || !mounted) return;
+      await withApproval(context, widget.ai, () => widget.ai.refineTone(widget.account.id, chosen));
     } on Object catch (e) {
       error = aiErrorText(e).text;
     } finally {
@@ -340,6 +347,72 @@ class _ToneRowState extends State<_ToneRow> {
                   child: Text(tr('Forget')),
                 ),
             ]),
+    );
+  }
+}
+
+/// Settings › AI › Approved helpers: every ready helper with where mail to it goes and the
+/// forwarding warning; Approve… asks (as before the first mail), Take back revokes.
+class _ApprovalsRow extends StatefulWidget {
+  const _ApprovalsRow({required this.ai});
+  final MailAi ai;
+  @override
+  State<_ApprovalsRow> createState() => _ApprovalsRowState();
+}
+
+class _ApprovalsRowState extends State<_ApprovalsRow> {
+  List<({ReadyHelper helper, bool approved})>? list;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(load());
+  }
+
+  Future<void> load() async {
+    final l = await widget.ai.approvalList();
+    if (mounted) setState(() => list = l);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final l = list;
+    return Column(
+      key: const ValueKey('settings-ai-approvals'),
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SettingsItem(
+          title: tr('Approved helpers'),
+          description: l == null
+              ? tr('Looking for helpers…')
+              : l.isEmpty
+              ? tr('No AI helper is installed and signed in (Maprisma Settings › AI).')
+              : tr('Mail goes only to a helper you approved here, and only when you ask.'),
+        ),
+        for (final e in l ?? const <({ReadyHelper helper, bool approved})>[])
+          SettingsItem(
+            key: ValueKey('settings-ai-approval-${e.helper.id}'),
+            title: e.helper.name,
+            description: '${trf('Sends to {0}.', [e.helper.destination])} ${forwardWarning(e.helper.name)}',
+            trailing: e.approved
+                ? TextButton(
+                    key: ValueKey('settings-ai-revoke-${e.helper.id}'),
+                    onPressed: () {
+                      widget.ai.revoke(e.helper.id);
+                      unawaited(load());
+                    },
+                    child: Text(tr('Take back')),
+                  )
+                : TextButton(
+                    key: ValueKey('settings-ai-approve-${e.helper.id}'),
+                    onPressed: () async {
+                      await approveHelper(context, widget.ai, e.helper);
+                      unawaited(load());
+                    },
+                    child: Text(tr('Approve…')),
+                  ),
+          ),
+      ],
     );
   }
 }

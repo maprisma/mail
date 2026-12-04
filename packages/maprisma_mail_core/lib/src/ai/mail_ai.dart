@@ -1,7 +1,8 @@
 /// Mail's AI (docs/proposal.md, "AI: rules"): every call is started by the user, runs in the
 /// background, can be cancelled, is cancelled when another thread opens, and a summary is cached
-/// per thread and latest message. The helper is the shared one (Maprisma Settings › AI) or a
-/// local model, as the account's switch and the shared rules (mail_rules.dart) allow.
+/// per thread and latest message. The helper is the shared one (Maprisma Settings › AI), as the
+/// account's switch and the shared rules (mail_rules.dart) allow, and only after the user approved
+/// it for its destination (the helper and, on a model server, its address).
 ///
 /// The AI log keeps the exact prompts **in memory**; the optional debug log (setting
 /// `ai_debug_log`) keeps them for 24 hours in `~/.local/state/maprisma-mail/ai-log.jsonl` (0600).
@@ -17,6 +18,7 @@ import 'package:path/path.dart' as p;
 
 import '../i18n.dart';
 import '../notifier.dart';
+import '../settings.dart' show aiSettingsUnreadable;
 import 'ask_ai.dart';
 import 'mail_rules.dart';
 import 'prompts.dart';
@@ -28,11 +30,13 @@ enum AiKind { summary, reply, rewrite, tone }
 
 /// One entry of the AI log.
 final class AiLogEntry {
-  AiLogEntry({required this.kind, required this.helperId, required this.helperName, required this.accountId, required this.prompt, required this.local}) : time = DateTime.now();
+  AiLogEntry({required this.kind, required this.helperId, required this.helperName, required this.accountId, required this.prompt, required this.destination}) : time = DateTime.now();
   final DateTime time;
   final AiKind kind;
   final String helperId, helperName, accountId, prompt;
-  final bool local;
+
+  /// Where it went ([MailAi.destinationOf]).
+  final String destination;
   String result = 'running';
   int answerBytes = 0;
   int get promptBytes => utf8.encode(prompt).length;
@@ -42,7 +46,7 @@ final class AiLogEntry {
         'kind': kind.name,
         'helper': helperId,
         'account': accountId,
-        'local': local,
+        'destination': destination,
         'result': result,
         'prompt': prompt,
         'answer_bytes': answerBytes,
@@ -60,17 +64,24 @@ final class AiUnavailable implements Exception {
   String toString() => message;
 }
 
-// "Local" is maprisma-kit 0.3.3's isLocalServerHelperId: only a llama-server (`llama:`) or LM
-// Studio (`lmstudio:`) model server an app talks to itself over loopback. Never Ollama
-// (`ollama:`: it can forward a question to a cloud model, and its /api/chat takes a bare model
-// name with no local-only switch) and never an AI agent (pi, Hermes, a CLI), whatever model it
-// runs (`pi:<provider>/<model>` included). A local-only account (or every account while
-// `mail.online` is off) never sends mail to anything else. Maprisma Mail has no direct llama.cpp
-// / LM Studio client yet and lists no such server, so these accounts have no AI for now and say
-// why (fail closed).
+// Mail never decides by a "local" test (a same-user loopback server can still pass a question
+// on): mail goes only to a helper the user approved for its destination (the helper and, on a
+// model server, that server's address), after seeing that it may pass the question on to other
+// services; approvals are kept per helper id in ai-approvals.json and can be taken back.
 
-/// A helper that can answer, as the account may use it.
-typedef ReadyHelper = ({String id, String name, bool local});
+/// A helper that can answer, as the account may use it: its id, name and where mail to it goes
+/// ([MailAi.destinationOf]).
+typedef ReadyHelper = ({String id, String name, String destination});
+
+/// Mail would go to [helper], which the user has not approved for its destination yet: the app
+/// shows the destination with the forwarding warning, and only after a yes [MailAi.approve]s it
+/// and asks again. Nothing was sent.
+final class AiNeedsApproval implements Exception {
+  AiNeedsApproval(this.helper);
+  final ReadyHelper helper;
+  @override
+  String toString() => trf('{0} is not approved for mail yet.', [helper.destination]);
+}
 
 /// Reads one message for the AI: omamail's `reader.open` view (never marks read).
 typedef OpenView = Future<Map<String, dynamic>> Function(String accountId, String messageId);
@@ -132,57 +143,131 @@ final class MailAi extends Notifier {
     return _states!;
   }
 
-  /// The helper this account may use now, or why none.
+  /// The helper this account may use now, or why none: [AiUnavailable], or [AiNeedsApproval]
+  /// when it would be a helper the user has not approved yet for its current destination (the
+  /// app asks, [approve]s and tries again). Nothing is ever sent without that approval.
   Future<ReadyHelper> helperFor(String accountId) async {
-    final r = rules;
-    final mode = effectiveAccountAi(accountAiFrom(accountSetting(accountId)), r);
-    if (mode == AccountAi.off) throw AiUnavailable(tr('AI is off for this account (Settings › AI in Maprisma Mail).'));
-    // Automatic's order of every Maprisma app (llama-server / LM Studio, then Ollama, AI agents
-    // last); resolveSharedHelper below picks in the same order.
-    final states = automaticSharedOrder(await helperStatesCached());
-    final ready = [
-      for (final s in states)
-        if (s['installed'] == true && s['signed_in'] == true && (mode == AccountAi.helper || isLocalServerHelperId('${s['id']}'))) s,
-    ];
-    // A chosen helper is used only while it is ready for this account, never replaced by another
-    // one (that could send the mail to an AI the user didn't choose). Checked here, so it holds
-    // whichever maprisma-kit resolves the choice.
-    // Only a missing file, no helper, "" or "auto" is Automatic: a settings file that can't be
-    // read (broken, a link, refused) or a helper this version doesn't know never turns into
-    // Automatic (that could send the mail to an AI the user didn't choose).
+    final setting = accountSetting(accountId);
+    if (setting == aiSettingsUnreadable) {
+      throw AiUnavailable(tr('Maprisma Mail’s settings (~/.config/maprisma-mail/settings.json) can’t be read: no mail goes to an AI until they can.'));
+    }
+    final own = accountAiFrom(setting);
+    if (own == AccountAi.off) throw AiUnavailable(tr('AI is off for this account (Settings › AI in Maprisma Mail).'));
+    // One read of Maprisma's AI settings for the rules and the helper choice. Only a missing
+    // file, no helper, "" or "auto" is Automatic: a file that can't be read (broken, a link,
+    // refused) or a helper this version doesn't know never turns into Automatic.
     final shared = readSharedObject(sharedSettingsFile);
     if (shared == null) {
       throw AiUnavailable(tr('The AI settings of Maprisma Settings can’t be read (~/.config/maprisma-ai/settings.json): nothing is sent to an AI until they can.'), settings: true);
     }
+    final r = MailRules.fromShared(shared);
+    if (r.broken) {
+      throw AiUnavailable(tr('The Ask AI rules in Maprisma Settings cannot be read: no mail goes to an AI until they can.'), settings: true);
+    }
+    final mode = effectiveAccountAi(own, r);
     final raw = shared['helper'];
     if (raw != null && raw != '' && raw != sharedHelperAuto && !validSharedHelperId(raw)) {
       throw AiUnavailable(tr('The AI helper chosen in Maprisma Settings › AI is not one Maprisma Mail knows: choose it again there.'), settings: true);
     }
     final choice = validSharedHelperId(raw) ? raw as String : sharedHelperAuto;
-    final readyIds = [for (final s in ready) '${s['id']}'];
-    if (choice.isNotEmpty && choice != sharedHelperAuto && !readyIds.contains(choice)) {
-      final chosen = states.where((s) => s['id'] == choice).firstOrNull;
-      final name = chosen == null ? choice : '${chosen['name']}';
-      if (mode == AccountAi.local && chosen != null && chosen['installed'] == true && chosen['signed_in'] == true) {
-        throw AiUnavailable(trf('{0}, the AI helper chosen in Maprisma Settings › AI, is not a local model server, and this account may only use one.', [name]), settings: true);
+    // Automatic's order of every Maprisma app (llama-server / LM Studio, then Ollama, AI agents
+    // last); resolveSharedHelper below picks in the same order.
+    final states = automaticSharedOrder(await helperStatesCached());
+    final ready = [
+      for (final s in states)
+        if (s['installed'] == true && s['signed_in'] == true) s,
+    ];
+    final approved = approvals();
+    bool isApproved(Map s) => approved[s['id']] == destinationOf(s);
+    // "Only helpers I approved" (or "Use online AI helpers" off): the helpers approved before;
+    // otherwise every ready one, asking before the first mail to an unapproved one.
+    final usable = [for (final s in ready) if (mode == AccountAi.helper || isApproved(s)) s];
+    final usableIds = [for (final s in usable) '${s['id']}'];
+    String onlyApproved() => r.online
+        ? tr('This account sends mail only to helpers you approved (Settings › AI in Maprisma Mail).')
+        : tr('Use online AI helpers is off in Maprisma Settings › AI: mail goes only to helpers you approved in Settings › AI in Maprisma Mail.');
+    // A chosen helper is used only while it is ready (and approved where that is required),
+    // never replaced by another one (that could send the mail to an AI the user didn't choose).
+    if (choice.isNotEmpty && choice != sharedHelperAuto && !usableIds.contains(choice)) {
+      final chosen = ready.where((s) => s['id'] == choice).firstOrNull;
+      if (chosen != null) {
+        throw AiUnavailable('${onlyApproved()} ${trf('{0}, the AI helper chosen in Maprisma Settings › AI, is not one of them.', [destinationOf(chosen)])}');
       }
-      throw AiUnavailable(trf('{0}, the AI helper chosen in Maprisma Settings › AI, is not available.', [name]), settings: true);
+      final known = states.where((s) => s['id'] == choice).firstOrNull;
+      throw AiUnavailable(trf('{0}, the AI helper chosen in Maprisma Settings › AI, is not available.', [known == null ? choice : '${known['name']}']), settings: true);
     }
-    if (ready.isEmpty) {
-      if (mode == AccountAi.local) {
-        throw AiUnavailable(
-          r.online
-              ? tr('This account may only use a local model server (llama.cpp or LM Studio, talked to by Maprisma Mail itself), and Maprisma Mail has no such connection yet, so it has no AI for now. Ollama and AI agents such as pi or Hermes never count as local: they can pass a question on to a cloud model.')
-              : tr('Sending mail to online AI is switched off in Maprisma Settings › AI. Only a local model server (llama.cpp or LM Studio, talked to by Maprisma Mail itself) could be used, and Maprisma Mail has no such connection yet, so there is no AI for now. Ollama and AI agents such as pi or Hermes never count as local: they can pass a question on to a cloud model.'),
-          settings: !r.online,
-        );
-      }
-      throw AiUnavailable(tr('No AI helper is installed and signed in (Maprisma Settings › AI).'), settings: true);
-    }
-    final id = resolveSharedHelper(choice, readyIds);
+    if (ready.isEmpty) throw AiUnavailable(tr('No AI helper is installed and signed in (Maprisma Settings › AI).'), settings: true);
+    if (usable.isEmpty) throw AiUnavailable('${onlyApproved()} ${tr('None is approved yet.')}');
+    final id = resolveSharedHelper(choice, usableIds);
     if (id == null) throw AiUnavailable(tr('No AI helper is installed and signed in (Maprisma Settings › AI).'), settings: true);
-    final s = ready.firstWhere((x) => x['id'] == id);
-    return (id: id, name: '${s['name']}', local: isLocalServerHelperId(id));
+    final s = usable.firstWhere((x) => x['id'] == id);
+    final helper = (id: id, name: '${s['name']}', destination: destinationOf(s));
+    if (!isApproved(s)) throw AiNeedsApproval(helper);
+    return helper;
+  }
+
+  /// The helper [helperFor] would use, approved or not yet (for "Sends to …" before a send), or
+  /// null with no helper for this account.
+  Future<ReadyHelper?> nextHelper(String accountId) async {
+    try {
+      return await helperFor(accountId);
+    } on AiNeedsApproval catch (e) {
+      return e.helper;
+    } on AiUnavailable {
+      return null;
+    }
+  }
+
+  // --- approvals: mail goes only to a destination the user approved -----------------------
+
+  /// Where mail to helper state [s] goes: its `destination` (the helper and, on a model server,
+  /// that server's address), else its name.
+  static String destinationOf(Map s) => '${s['destination'] ?? s['name'] ?? s['id']}';
+
+  String get approvalsFile => p.join(stateDir, 'ai-approvals.json');
+
+  /// The approved helpers: id → the destination approved. A file that is missing, refused or
+  /// unreadable means none (nothing of an older version counts: 0.10.2 had no approvals).
+  Map<String, String> approvals() {
+    final found = readOwnFile(approvalsFile, maxBytes: 64 * 1024);
+    if (found.missing || found.bytes == null) return {};
+    try {
+      final v = jsonDecode(utf8.decode(found.bytes!));
+      final list = v is Map ? v['approved'] : null;
+      if (v is! Map || v['version'] != 1 || list is! Map) return {};
+      return {
+        for (final e in list.entries)
+          if (e.key is String && validSharedHelperId(e.key) && e.value is Map && (e.value as Map)['destination'] is String)
+            e.key as String: (e.value as Map)['destination'] as String,
+      };
+    } on FormatException {
+      return {};
+    }
+  }
+
+  /// Approves [helper] for its destination (the user said yes to it, with the warning shown).
+  void approve(ReadyHelper helper) => _writeApprovals({...approvals(), helper.id: helper.destination});
+
+  /// Takes the approval of [helperId] back.
+  void revoke(String helperId) => _writeApprovals({...approvals()}..remove(helperId));
+
+  void _writeApprovals(Map<String, String> all) {
+    final now = DateTime.now().toUtc().toIso8601String();
+    writePrivateFile(approvalsFile, '${const JsonEncoder.withIndent('  ').convert({
+      'version': 1,
+      'approved': {for (final e in all.entries) e.key: {'destination': e.value, 'at': now}},
+    })}\n');
+    notify();
+  }
+
+  /// Every ready helper and whether it is approved for its current destination (Settings › AI).
+  Future<List<({ReadyHelper helper, bool approved})>> approvalList() async {
+    final approved = approvals();
+    return [
+      for (final s in automaticSharedOrder(await helperStatesCached(fresh: true)))
+        if (s['installed'] == true && s['signed_in'] == true)
+          (helper: (id: '${s['id']}', name: '${s['name']}', destination: destinationOf(s)), approved: approved[s['id']] == destinationOf(s)),
+    ];
   }
 
   /// The cached summary of [threadKey] at its latest message [latestId].
@@ -235,7 +320,7 @@ final class MailAi extends Notifier {
   /// Sends [prompt] (the last check for a cancel comes right before).
   Future<String> _ask(_Job j, ReadyHelper helper, String accountId, String prompt) async {
     _check(j);
-    final entry = AiLogEntry(kind: j.kind, helperId: helper.id, helperName: helper.name, accountId: accountId, prompt: prompt, local: helper.local);
+    final entry = AiLogEntry(kind: j.kind, helperId: helper.id, helperName: helper.name, accountId: accountId, prompt: prompt, destination: helper.destination);
     log.insert(0, entry);
     if (log.length > logMax) log.removeRange(logMax, log.length);
     notify();

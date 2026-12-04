@@ -87,15 +87,20 @@ The steps of [proposal.md](proposal.md) (decisions of 2026-11-13 at its top).
   exact prompts (memory only); optional 24-hour debug log `ai-log.jsonl` (0600).
 - **Rules:** Mail's part of Maprisma Settings' docs/ask-ai-rules.md (`ai/mail_rules.dart`): `mail.draft`
   gates taking AI text (checked again when the text changes, logged to the shared actions log);
-  `mail.online` off or an account set to "Local model only" = local model servers only (maprisma-kit
-  0.3.3's `isLocalServerHelperId`: `llama:` / `lmstudio:` ids that Mail would talk to itself; never
-  Ollama, which can forward a question to a cloud model, and never an AI agent such as pi or Hermes,
-  whatever model it runs). Mail has no direct llama.cpp / LM Studio client and lists no such server yet,
-  so these accounts have no AI for now and say why (fail closed); "Off" = no AI. A helper chosen in
-  Maprisma Settings › AI that isn't ready for the account is "not available", never replaced; Automatic
-  picks in the kit's order (llama-server / LM Studio, then Ollama, AI agents last). pi/Hermes on a
-  loopback model server are never called "on this PC"; their server is never started for an Ask (down:
-  "Ollama is not running") and a question is sent once (2026-12-04).
+  Mail never decides by a "local" test (2026-12-04, no-locality rule): mail goes to a helper only after the
+  user approved it for its destination (the helper and, for pi/Hermes on a loopback model server, that
+  server's address), with the warning that it may pass the question on to other services (for example a
+  cloud model), which Mail cannot check. Approvals are kept per helper id with the destination in
+  `~/.local/state/maprisma-mail/ai-approvals.json` (0600; a broken or linked file approves nothing; a new
+  address asks again) and can be taken back in Settings › AI › Approved helpers. Per account: "AI helper"
+  (asks before the first mail to an unapproved helper), "Only helpers I approved" (never asks; 0.10.2's
+  "Local model only" reads as this, with no approvals yet) or "Off". `mail.online` off ("Use online AI
+  helpers") = approved helpers only; rules or Mail's own settings that can't be read = no AI at all. The
+  AI bar ("Sends to …"), the summary card ("Sent to …"), the tone review and the approval dialog always
+  show the destination with the warning. A helper chosen in Maprisma Settings › AI that isn't ready or
+  approved is an error, never replaced; Automatic picks in the kit's order (llama-server / LM Studio,
+  then Ollama, AI agents last). Model servers are never started for an Ask (down: "Ollama is not
+  running"), a question is sent once.
   The other `mail.*` actions are for step 4's chips.
 - Not yet: Ask AI sheet and chips (step 4), [Add event]/[Remind me] from a summary (step 4, needs the
   calendar hand-off), attachments (`mail.attachments`, off by default).

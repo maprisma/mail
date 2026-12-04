@@ -7,7 +7,7 @@
 /// - data (`mail.online`, `mail.attachments`, `mail.tone_samples`): apply to every call,
 ///   answers too, at any level; `mail.attachments` is off unless switched on;
 /// - malformed is restrictive: an unreadable file or an `ask_ai` that isn't an object = answers
-///   only and every data id off except staying local; a kind that isn't an object = all of it off.
+///   only and every data id off (Mail then sends nothing to any AI); a kind that isn't an object = all of it off.
 library;
 
 import 'package:maprisma_core_kit/ai.dart';
@@ -40,8 +40,11 @@ final class MailRules {
   /// Mail text may go to an online helper.
   bool get online => sends('mail.online');
 
-  factory MailRules.read(String sharedSettingsFile) {
-    final whole = readSharedObject(sharedSettingsFile);
+  factory MailRules.read(String sharedSettingsFile) => MailRules.fromShared(readSharedObject(sharedSettingsFile));
+
+  /// The rules from an already read `settings.json` object ([readSharedObject]; null: it could
+  /// not be read), so one read serves the rules and the helper choice.
+  factory MailRules.fromShared(Map<String, dynamic>? whole) {
     if (whole == null) {
       return const MailRules(level: 'answers', actions: {}, data: {'mail.online': false, 'mail.tone_samples': false}, broken: true);
     }
@@ -80,15 +83,20 @@ final class MailRules {
   }
 }
 
-/// How AI may be used for one account (Mail's own switch, Settings › AI on top).
-enum AccountAi { off, local, helper }
+/// How AI may be used for one account (Mail's own switch, Settings › AI on top): off; only
+/// helpers the user approved in Mail's Settings › AI (never asks while writing); or the shared
+/// helper, asking for approval the first time mail would go to it. Mail never decides by a
+/// "local" test: every helper needs the user's approval of its destination first.
+enum AccountAi { off, approved, helper }
 
+/// 'helper' (or no entry) → helper; 'approved' and 0.10.2's 'local' → approved (with no
+/// approvals yet: re-asked); anything else (an unreadable settings file too) → off.
 AccountAi accountAiFrom(Object? v) => switch (v) {
-      'off' => AccountAi.off,
-      'local' => AccountAi.local,
-      _ => AccountAi.helper,
+      null || 'helper' => AccountAi.helper,
+      'approved' || 'local' => AccountAi.approved,
+      _ => AccountAi.off,
     };
 
-/// The account's switch combined with the rules (deny wins): helper becomes local without
-/// `mail.online`.
-AccountAi effectiveAccountAi(AccountAi own, MailRules rules) => own == AccountAi.helper && !rules.online ? AccountAi.local : own;
+/// The account's switch combined with the rules (deny wins): without `mail.online` ("Use online
+/// AI helpers" off) mail goes only to helpers the user approved.
+AccountAi effectiveAccountAi(AccountAi own, MailRules rules) => own == AccountAi.helper && !rules.online ? AccountAi.approved : own;

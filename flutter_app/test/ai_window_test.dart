@@ -8,26 +8,33 @@ import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 
 import 'helpers.dart';
 
-/// A MailAi on a fake helper: [answer] gets each prompt.
-MailAi Function(Directory, SettingsStore) fakeAi(String Function(String prompt) answer, {Object? shared, List<String>? prompts}) => (dir, store) {
+/// A MailAi on a fake helper: [answer] gets each prompt; [approved]: Claude Code was approved
+/// for mail before.
+MailAi Function(Directory, SettingsStore) fakeAi(String Function(String prompt) answer, {Object? shared, List<String>? prompts, bool approved = true}) => (dir, store) {
       final file = '${dir.path}/shared-ai.json';
       if (shared != null) File(file).writeAsStringSync(jsonEncode(shared));
-      return MailAi(
+      final ai = MailAi(
         home: dir.path,
         environment: const {},
         sharedSettingsFile: file,
         stateDir: '${dir.path}/state',
-        accountSetting: (id) => '${(store.read()['ai_accounts'] as Map)[id] ?? 'helper'}',
+        accountSetting: store.aiAccountSetting,
         debugLog: () => false,
         askOverride: (_, prompt) async {
           prompts?.add(prompt);
           return answer(prompt);
         },
         statesOverride: () => [
-          {'id': 'claude', 'name': 'Claude Code', 'installed': true, 'signed_in': true, 'local': false},
+          {'id': 'claude', 'name': 'Claude Code', 'installed': true, 'signed_in': true, 'local': false, 'destination': 'Claude Code'},
         ],
       );
+      if (approved) ai.approve((id: 'claude', name: 'Claude Code', destination: 'Claude Code'));
+      return ai;
     };
+
+MailAi approveClaude(MailAi ai) => ai..approve((id: 'claude', name: 'Claude Code', destination: 'Claude Code'));
+
+const warning = 'Claude Code may pass your question on to other services (for example a cloud model); Maprisma Mail cannot check this.';
 
 String body(WidgetTester tester) => tester.widget<TextField>(find.byKey(const ValueKey('compose-body'))).controller!.text;
 
@@ -50,6 +57,32 @@ void main() {
     expect(find.byKey(const ValueKey('ai-log')), findsOneWidget);
   });
 
+  testWidgets('the first mail to a helper waits for an approval that names it and warns; No sends nothing', (tester) async {
+    final prompts = <String>[];
+    final w = await openWindow(tester, ai: fakeAi((_) => '{"summary":"Lunch is planned."}', prompts: prompts, approved: false));
+    await tester.tap(find.text('Lunch on Friday?'));
+    await settle(tester);
+    await key(tester, LogicalKeyboardKey.keyS, shift: true, character: 'S');
+    await settle(tester);
+    expect(find.byKey(const ValueKey('ai-approve')), findsOneWidget);
+    expect(find.text(warning), findsOneWidget);
+    expect(find.textContaining('Maprisma Mail sends to Claude Code'), findsOneWidget);
+    expect(prompts, isEmpty, reason: 'nothing before the approval');
+    await tester.tap(find.text('Cancel'));
+    await settle(tester);
+    expect(prompts, isEmpty);
+    expect(find.text('Not approved: nothing was sent.'), findsOneWidget);
+    expect(w.services.ai!.approvals(), isEmpty);
+    await key(tester, LogicalKeyboardKey.keyS, shift: true, character: 'S');
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('ai-approve-yes')));
+    await settle(tester);
+    expect(prompts, hasLength(1));
+    expect(find.text('Lunch is planned.'), findsOneWidget);
+    expect(find.text('Sent to Claude Code. $warning'), findsOneWidget, reason: 'the summary names where it went');
+    expect(w.services.ai!.approvals(), {'claude': 'Claude Code'});
+  });
+
   testWidgets('Ctrl+/ writes a reply from an intent; the diff is taken with Tab and Ctrl+Shift+Enter', (tester) async {
     await openWindow(tester, ai: fakeAi((p) => p.contains('<intent>') ? 'Hi Linus,\n\nFriday works for me.\n\nUwe' : 'x'));
     await tester.tap(find.text('Lunch on Friday?'));
@@ -57,6 +90,8 @@ void main() {
     await key(tester, LogicalKeyboardKey.keyR, character: 'r');
     await key(tester, LogicalKeyboardKey.slash, ctrl: true, character: '/');
     expect(find.byKey(const ValueKey('ai-bar')), findsOneWidget);
+    await settle(tester);
+    expect(find.text('Sends to Claude Code. $warning'), findsOneWidget, reason: 'where Write goes, before it is sent');
     await tester.enterText(find.byKey(const ValueKey('ai-input')), 'say Friday works');
     await tester.tap(find.byKey(const ValueKey('ai-run')));
     await settle(tester);
@@ -120,7 +155,7 @@ void main() {
   });
 
   testWidgets('Codex review: the text is read-only while the AI writes', (tester) async {
-    await openWindow(tester, ai: (dir, store) => MailAi(
+    await openWindow(tester, ai: (dir, store) => approveClaude(MailAi(
           home: dir.path,
           environment: const {},
           sharedSettingsFile: '${dir.path}/none.json',
@@ -131,7 +166,7 @@ void main() {
           statesOverride: () => [
             {'id': 'claude', 'name': 'Claude Code', 'installed': true, 'signed_in': true, 'local': false},
           ],
-        ));
+        )));
     await key(tester, LogicalKeyboardKey.keyC, character: 'c');
     await tester.enterText(find.byKey(const ValueKey('compose-body')), 'Mine.');
     await tester.tap(find.byKey(const ValueKey('compose-ai')));
@@ -148,7 +183,7 @@ void main() {
   });
 
   testWidgets('Codex round 2: the answer arrives after a visit to Settings', (tester) async {
-    await openWindow(tester, ai: (dir, store) => MailAi(
+    await openWindow(tester, ai: (dir, store) => approveClaude(MailAi(
           home: dir.path,
           environment: const {},
           sharedSettingsFile: '${dir.path}/none.json',
@@ -159,7 +194,7 @@ void main() {
           statesOverride: () => [
             {'id': 'claude', 'name': 'Claude Code', 'installed': true, 'signed_in': true, 'local': false},
           ],
-        ));
+        )));
     await key(tester, LogicalKeyboardKey.keyC, character: 'c');
     await tester.enterText(find.byKey(const ValueKey('compose-body')), 'Mine.');
     await tester.tap(find.byKey(const ValueKey('compose-ai')));

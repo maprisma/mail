@@ -292,10 +292,39 @@ void main() {
 
     test('account switch: deny wins', () {
       final off = read({'ask_ai': {'data': {'mail.online': false}}});
-      expect(effectiveAccountAi(AccountAi.helper, off), AccountAi.local);
+      expect(effectiveAccountAi(AccountAi.helper, off), AccountAi.approved);
       expect(effectiveAccountAi(AccountAi.off, MailRules.defaults), AccountAi.off);
-      expect(accountAiFrom('nonsense'), AccountAi.helper);
+      expect(accountAiFrom(null), AccountAi.helper);
+      expect(accountAiFrom('local'), AccountAi.approved, reason: "0.10.2's Local model only: approved helpers only");
+      expect(accountAiFrom('nonsense'), AccountAi.off, reason: 'unknown: fail closed');
+      expect(accountAiFrom(aiSettingsUnreadable), AccountAi.off);
     });
+  });
+
+  test('the per-account AI switch fails closed on an unreadable Mail settings file', () {
+    final dir = Directory.systemTemp.createTempSync('mail-settings-');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final file = '${dir.path}/settings.json';
+    final store = SettingsStore(file);
+    expect(store.aiAccountSetting('a'), 'helper', reason: 'no file: the default');
+    for (final (text, want) in [
+      ('{"ai_accounts": {"a": "off"}}', 'off'),
+      ('{"ai_accounts": {"a": "local"}}', 'approved'),
+      ('{"ai_accounts": {"a": "approved"}}', 'approved'),
+      ('{"ai_accounts": {"b": "off"}}', 'helper'),
+      ('{}', 'helper'),
+      ('not json', aiSettingsUnreadable),
+      ('[1]', aiSettingsUnreadable),
+      ('{"ai_accounts": {"a": "everything"}}', aiSettingsUnreadable),
+      ('{"ai_accounts": []}', aiSettingsUnreadable),
+    ]) {
+      File(file).writeAsStringSync(text);
+      expect(store.aiAccountSetting('a'), want, reason: text);
+    }
+    File('${dir.path}/real.json').writeAsStringSync('{"ai_accounts": {"a": "helper"}}');
+    File(file).deleteSync();
+    Link(file).createSync('${dir.path}/real.json');
+    expect(store.aiAccountSetting('a'), aiSettingsUnreadable, reason: 'a link is not followed');
   });
 
   group('service', () {
@@ -303,9 +332,7 @@ void main() {
     setUp(() => dir = Directory.systemTemp.createTempSync('mail-ai-'));
     tearDown(() => dir.deleteSync(recursive: true));
 
-    MailAi make({String mode = 'helper', Object? shared, List<Map<String, dynamic>> extraStates = const [], required Future<String> Function(String, String) ask}) {
-      final file = '${dir.path}/shared.json';
-      if (shared != null) File(file).writeAsStringSync(jsonEncode(shared));
+    MailAi bare(String mode, String file, List<Map<String, dynamic>> extraStates, Future<String> Function(String, String) ask) {
       return MailAi(
         home: dir.path,
         environment: const {},
@@ -320,6 +347,19 @@ void main() {
           for (final s in extraStates) s,
         ],
       );
+    }
+
+    // [approved]: the helper ids approved before (null: every listed one).
+    MailAi make({String mode = 'helper', Object? shared, List<Map<String, dynamic>> extraStates = const [], List<String>? approved, required Future<String> Function(String, String) ask}) {
+      final file = '${dir.path}/shared.json';
+      if (shared != null) File(file).writeAsStringSync(jsonEncode(shared));
+      final ai = bare(mode, file, extraStates, ask);
+      final f = File(ai.approvalsFile);
+      if (f.existsSync()) f.deleteSync();
+      for (final s in ai.statesOverride!()) {
+        if (approved == null || approved.contains(s['id'])) ai.approve((id: '${s['id']}', name: '${s['name']}', destination: MailAi.destinationOf(s)));
+      }
+      return ai;
     }
 
     Future<Map<String, dynamic>> open(String account, String id) async => {
@@ -346,36 +386,71 @@ void main() {
       expect(File(ai.debugLogFile).statSync().modeString(), 'rw-------');
     });
 
-    test('online off → only a local model server, never an agent; account off → refused', () async {
-      // pi on a local model is an agent: it never counts as local.
-      final ai = make(shared: {'ask_ai': {'data': {'mail.online': false}}}, ask: (id, _) async => id);
-      await expectLater(ai.helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('never count as local'))));
-      final local = make(mode: 'local', shared: {}, ask: (id, _) async => id);
-      await expectLater(local.helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.settings, 'settings', false)));
-      final hermes = {'id': 'hermes', 'name': 'Hermes · qwen', 'installed': true, 'signed_in': true, 'model_server': true};
-      // Ollama is never local (it can forward a question to a cloud model): a local-only account
-      // never sends mail to it, chosen or Automatic.
-      final ollama = {'id': 'ollama:qwen', 'name': 'Ollama · qwen', 'installed': true, 'signed_in': true};
+    test('mail goes only to an approved destination; no "local" test lets it through', () async {
+      var sent = 0;
+      Future<String> ask(String id, String _) async {
+        sent++;
+        return id;
+      }
+
+      final ollama = {'id': 'ollama:qwen', 'name': 'Ollama · qwen', 'installed': true, 'signed_in': true, 'destination': 'Ollama · qwen at 127.0.0.1:11434'};
+      final llama = {'id': 'llama:gemma', 'name': 'llama · gemma', 'installed': true, 'signed_in': true, 'destination': 'llama-server at 127.0.0.1:8080'};
+      // AI helper: nothing approved yet → the app must ask (destination named), nothing sent.
+      final ai = make(shared: {}, extraStates: [llama, ollama], approved: [], ask: ask);
       await expectLater(
-        make(mode: 'local', extraStates: [hermes, ollama], ask: (id, _) async => fail('nothing may be sent')).helperFor('a'),
-        throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('Ollama and AI agents such as pi or Hermes never count as local'))),
+        ai.helperFor('a'),
+        throwsA(isA<AiNeedsApproval>().having((e) => e.helper, 'helper', (id: 'llama:gemma', name: 'llama · gemma', destination: 'llama-server at 127.0.0.1:8080'))),
+        reason: 'a llama-server needs approval like any helper',
       );
+      await expectLater(ai.rewrite(accountId: 'a', draftKey: 'd', draft: 'Hi'), throwsA(isA<AiNeedsApproval>()));
+      expect(sent, 0);
+      expect(ai.running, isNull, reason: 'the job slot is free again');
+      // Approved → used; the approval is for that destination only.
+      ai.approve((id: 'llama:gemma', name: 'llama · gemma', destination: 'llama-server at 127.0.0.1:8080'));
+      expect((await ai.helperFor('a')).id, 'llama:gemma');
+      expect(File(ai.approvalsFile).statSync().modeString(), 'rw-------');
+      final moved = {...llama, 'destination': 'llama-server at 127.0.0.1:9090'};
+      final ai2 = bare('helper', '${dir.path}/shared.json', [moved], ask);
+      await expectLater(ai2.helperFor('a'), throwsA(isA<AiNeedsApproval>()), reason: 'another address: asked again');
+      ai.revoke('llama:gemma');
+      await expectLater(ai.helperFor('a'), throwsA(isA<AiNeedsApproval>()));
+
+      // Only helpers I approved (and 0.10.2's 'local', whose approvals start empty): never asks,
+      // takes the first approved one in Automatic's order, else says why.
+      for (final mode in ['approved', 'local']) {
+        final strict = make(mode: mode, shared: {}, extraStates: [llama, ollama], approved: [], ask: ask);
+        await expectLater(strict.helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('None is approved yet'))), reason: mode);
+      }
+      final strict = make(mode: 'approved', shared: {}, extraStates: [llama, ollama], approved: ['claude', 'ollama:qwen'], ask: ask);
+      expect((await strict.helperFor('a')).id, 'ollama:qwen', reason: 'approved ones in Automatic order: Ollama before agents');
       await expectLater(
-        make(mode: 'local', shared: {'helper': 'ollama:qwen'}, extraStates: [ollama], ask: (id, _) async => fail('nothing may be sent')).helperFor('a'),
-        throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('Ollama · qwen, the AI helper chosen in Maprisma Settings › AI, is not a local model server'))),
+        make(mode: 'approved', shared: {'helper': 'llama:gemma'}, extraStates: [llama], approved: ['claude'], ask: ask).helperFor('a'),
+        throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('llama-server at 127.0.0.1:8080, the AI helper chosen in Maprisma Settings › AI, is not one of them'))),
+        reason: 'a chosen helper that is not approved is never replaced by an approved one',
       );
-      // Only a direct llama-server / LM Studio id would count (Mail lists none yet).
-      final server = {'id': 'lmstudio:qwen', 'name': 'LM Studio · qwen', 'installed': true, 'signed_in': true};
-      expect((await make(mode: 'local', shared: {}, extraStates: [hermes, ollama, server], ask: (id, _) async => id).helperFor('a')), (id: 'lmstudio:qwen', name: 'LM Studio · qwen', local: true));
-      expect((await make(mode: 'local', extraStates: [hermes], ask: (id, _) async => id).helperFor('a').then((h) => h.id, onError: (_) => 'none')), 'none');
-      // A chosen agent with a local model is refused for a local-only account, not replaced.
-      await expectLater(
-        make(mode: 'local', shared: {'helper': 'pi:llama/qwen'}, extraStates: [server], ask: (id, _) async => id).helperFor('a'),
-        throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('is not a local model server'))),
-      );
-      expect((await make(shared: {'helper': 'pi:llama/qwen'}, ask: (id, _) async => id).helperFor('a')).local, isFalse, reason: 'an agent is never shown as on this PC');
-      final off = make(mode: 'off', ask: (id, _) async => id);
-      expect(() => off.helperFor('a'), throwsA(isA<AiUnavailable>()));
+      // Use online AI helpers off: approved helpers only (no asking); rules unreadable: nothing.
+      final online = make(shared: {'ask_ai': {'data': {'mail.online': false}}}, approved: [], ask: ask);
+      await expectLater(online.helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('Use online AI helpers is off'))));
+      final broken = make(shared: {'ask_ai': 'x'}, ask: ask);
+      await expectLater(broken.helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('cannot be read'))));
+      // Mail's own settings unreadable: no AI for any account; account off: refused.
+      await expectLater(make(mode: aiSettingsUnreadable, ask: ask).helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('settings.json) can’t be read'))));
+      await expectLater(make(mode: 'off', ask: ask).helperFor('a'), throwsA(isA<AiUnavailable>()));
+      expect(sent, 0);
+    });
+
+    test('approvals: a broken or older file approves nothing', () async {
+      final ai = make(shared: {}, approved: [], ask: (id, _) async => id);
+      Directory(ai.stateDir).createSync(recursive: true);
+      for (final text in ['not json', '{"approved": {"claude": {"destination": "Claude Code"}}}', '{"version": 1, "approved": {"claude": "Claude Code"}}']) {
+        File(ai.approvalsFile).writeAsStringSync(text);
+        expect(ai.approvals(), isEmpty, reason: text);
+        await expectLater(ai.helperFor('a'), throwsA(isA<AiNeedsApproval>()), reason: text);
+      }
+      File(ai.approvalsFile).deleteSync();
+      File('${dir.path}/elsewhere.json').writeAsStringSync('{"version": 1, "approved": {"claude": {"destination": "Claude Code"}}}');
+      Link(ai.approvalsFile).createSync('${dir.path}/elsewhere.json');
+      expect(ai.approvals(), isEmpty, reason: 'a link is not followed');
     });
 
     test('AI settings that cannot be read or name an unknown helper are not Automatic', () async {
@@ -414,22 +489,21 @@ void main() {
           throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('is not available')).having((e) => e.settings, 'settings', true)),
         );
       }
-      // Chosen online agent, but this account may only use a local model → refused, not the local one.
-      final local = make(mode: 'local', shared: {'helper': 'claude'}, ask: (id, _) async => id);
-      await expectLater(local.helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('Claude Code, the AI helper chosen'))));
+      // Chosen, but this account may only use approved helpers and it isn't one → refused, not another.
+      final strict = make(mode: 'approved', shared: {'helper': 'claude'}, approved: ['pi:llama/qwen'], ask: (id, _) async => id);
+      await expectLater(strict.helperFor('a'), throwsA(isA<AiUnavailable>().having((e) => e.message, 'message', contains('Claude Code, the AI helper chosen'))));
       // Automatic still takes the first ready helper.
       expect((await make(shared: {'helper': 'auto'}, ask: (id, _) async => id).helperFor('a')).id, 'claude');
     });
 
-    test('Automatic is local first (maprisma-kit 0.3.3): llama-server / LM Studio, then Ollama, agents last', () async {
+    test('Automatic order (maprisma-kit 0.3.3): llama-server / LM Studio, then Ollama, agents last', () async {
       final ollama = {'id': 'ollama:qwen', 'name': 'Ollama · qwen', 'installed': true, 'signed_in': true};
       final llama = {'id': 'llama:gemma', 'name': 'llama · gemma', 'installed': true, 'signed_in': true};
-      expect((await make(extraStates: [ollama, llama], ask: (id, _) async => id).helperFor('a')), (id: 'llama:gemma', name: 'llama · gemma', local: true));
-      final h = await make(extraStates: [ollama], ask: (id, _) async => id).helperFor('a');
-      expect(h, (id: 'ollama:qwen', name: 'Ollama · qwen', local: false), reason: 'Ollama before agents, but never local');
+      expect((await make(extraStates: [ollama, llama], ask: (id, _) async => id).helperFor('a')).id, 'llama:gemma');
+      expect((await make(extraStates: [ollama], ask: (id, _) async => id).helperFor('a')).id, 'ollama:qwen');
     });
 
-    test('pi on a model server: never "on this PC", its server never started, down = "Ollama is not running"', () async {
+    test('pi on a model server: its address and the forwarding warning, never "on this PC"; down = "Ollama is not running", nothing started', () async {
       final bin = Directory('${dir.path}/bin')..createSync();
       void exe(String name, String body) {
         File('${bin.path}/$name').writeAsStringSync('#!/bin/sh\n$body\n');
@@ -448,8 +522,8 @@ void main() {
       final pi = states['pi:ollama/qwen3']!;
       expect(pi['local'], isFalse);
       expect(pi['model_server'], isTrue);
-      expect(pi['note'], contains('does not promise that it stays on this PC'));
-      expect(pi['note'], isNot(contains('nothing leaves')));
+      expect(pi['destination'], 'pi · qwen3 through the model server “ollama” at 127.0.0.1:$port');
+      expect(pi['note'], 'pi · qwen3 may pass your question on to other services (for example a cloud model); Maprisma Mail cannot check this.');
       final runner = AskRunner(home: dir.path, environment: env);
       await expectLater(runner.run('pi:ollama/qwen3', 'mail text'), throwsA(isA<AskError>().having((e) => e.message, 'message', 'Ollama is not running')));
       expect(File('${dir.path}/systemctl-ran').existsSync(), isFalse, reason: 'no model service is started for an Ask');

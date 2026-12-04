@@ -44,6 +44,69 @@ class RulesLink extends StatelessWidget {
   }
 }
 
+// --- where mail goes, and the approval before the first mail to a helper -------------------
+
+/// "Sends to `destination`. `helper` may pass your question on to other services (for example a
+/// cloud model); Maprisma Mail cannot check this." ([sent]: "Sent to …").
+class DestinationLine extends StatelessWidget {
+  const DestinationLine({super.key, required this.destination, required this.helperName, this.sent = false});
+  final String destination, helperName;
+  final bool sent;
+  @override
+  Widget build(BuildContext context) => Text(
+        '${sent ? trf('Sent to {0}.', [destination]) : trf('Sends to {0}.', [destination])} ${forwardWarning(helperName)}',
+        key: const ValueKey('ai-destination'),
+        style: Theme.of(context).textTheme.bodySmall?.copyWith(color: Theme.of(context).colorScheme.onSurfaceVariant),
+      );
+}
+
+/// Asks whether mail may go to [helper] (its destination and the forwarding warning); a yes is
+/// kept ([MailAi.approve]) until it is taken back in Settings › AI.
+Future<bool> approveHelper(BuildContext context, MailAi ai, ReadyHelper helper) async {
+  final yes = await showDialog<bool>(
+    context: context,
+    builder: (context) {
+      final text = Theme.of(context).textTheme;
+      return AlertDialog(
+        key: const ValueKey('ai-approve'),
+        title: Text(trf('Send mail to {0}?', [helper.name])),
+        content: SizedBox(
+          width: 520,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(trf('Only when you ask, Maprisma Mail sends to {0}: the conversation or your draft, cleaned first (hidden text, quotes and signatures removed; codes, passwords and card numbers masked), and for My tone the pieces you pick.', [helper.destination])),
+              const SizedBox(height: AppSpace.sm),
+              Text(forwardWarning(helper.name), key: const ValueKey('ai-approve-warning'), style: text.bodyMedium?.copyWith(fontWeight: FontWeight.w600)),
+              const SizedBox(height: AppSpace.sm),
+              Text(tr('You can take this back in Settings › AI in Maprisma Mail.'), style: text.bodySmall),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tr('Cancel'))),
+          FilledButton(key: const ValueKey('ai-approve-yes'), onPressed: () => Navigator.pop(context, true), child: Text(tr('Approve'))),
+        ],
+      );
+    },
+  );
+  if (yes != true) return false;
+  ai.approve(helper);
+  return true;
+}
+
+/// Runs [send]; when mail would go to a helper that is not approved yet, asks first
+/// ([approveHelper]) and after a yes runs [send] once more. A no sends nothing.
+Future<T> withApproval<T>(BuildContext context, MailAi ai, Future<T> Function() send) async {
+  try {
+    return await send();
+  } on AiNeedsApproval catch (e) {
+    if (!context.mounted || !await approveHelper(context, ai, e.helper)) throw AiUnavailable(tr('Not approved: nothing was sent.'));
+    return send();
+  }
+}
+
 // --- the status-bar pill and the AI log ----------------------------------------------------
 
 /// "1.3 KB → Claude Code": the last AI call; a click shows the log with the exact prompts.
@@ -59,7 +122,7 @@ class AiPill extends StatelessWidget {
     if (running == null && last == null) return const SizedBox.shrink();
     final label = running != null
         ? trf('{0} → {1}…', [aiKindName(running.kind), running.helperName])
-        : '${sizeText(last!.promptBytes)} → ${last.helperName}${last.local ? ' (${tr('on this PC')})' : ''}';
+        : '${sizeText(last!.promptBytes)} → ${last.helperName}';
     return Padding(
       padding: const EdgeInsets.only(right: AppSpace.sm),
       child: ActionChip(
@@ -111,7 +174,7 @@ class AiLogDialog extends StatelessWidget {
                         for (final e in ai.log)
                           ExpansionTile(
                             tilePadding: EdgeInsets.zero,
-                            title: Text('${aiKindName(e.kind)} · ${e.helperName}${e.local ? ' (${tr('on this PC')})' : ''}', style: text.bodyMedium),
+                            title: Text('${aiKindName(e.kind)} · ${e.destination}', style: text.bodyMedium),
                             subtitle: Text(
                               '${TimeOfDay.fromDateTime(e.time).format(context)} · ${sizeText(e.promptBytes)} · ${result(e.result)}',
                               style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
@@ -152,9 +215,12 @@ final class SummaryRequest {
 /// The summary card at the top of the reading column: decisions, open questions, questions to
 /// me, action items with deadlines; each point's #n jumps to that message.
 class SummaryCard extends StatelessWidget {
-  const SummaryCard({super.key, required this.request, required this.helperName, required this.onCancel, required this.onRetry, required this.onClose, required this.onCite});
+  const SummaryCard({super.key, required this.request, required this.helperName, this.destination, required this.onCancel, required this.onRetry, required this.onClose, required this.onCite});
   final SummaryRequest request;
   final String helperName;
+
+  /// Where the thread went (the AI log's entry): shown with the forwarding warning.
+  final String? destination;
   final VoidCallback onCancel, onRetry, onClose;
   final ValueChanged<String> onCite;
 
@@ -178,6 +244,7 @@ class SummaryCard extends StatelessWidget {
         const SizedBox(width: AppSpace.sm),
         TextButton(key: const ValueKey('summary-cancel'), onPressed: onCancel, child: Text(tr('Cancel'))),
       ]));
+      if (destination != null) children.add(DestinationLine(destination: destination!, helperName: helperName, sent: true));
     } else if (r == null) {
       children
         ..add(head(tr('No summary'), actions: [
@@ -238,6 +305,7 @@ class SummaryCard extends StatelessWidget {
         padding: const EdgeInsets.only(top: AppSpace.sm),
         child: Text(trf('By {0}. AI can be wrong: check with the messages.', [helperName]), style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant)),
       ));
+      if (destination != null) children.add(DestinationLine(destination: destination!, helperName: helperName, sent: true));
     }
     return Container(
       key: const ValueKey('summary-card'),
@@ -283,6 +351,9 @@ final class DraftAi {
   String error = '';
   bool errorSettings = false;
   bool barOpen = false;
+
+  /// The helper the next Write goes to (looked up when the bar opens), for "Sends to …".
+  ReadyHelper? next;
   final input = TextEditingController();
   final inputFocus = FocusNode();
   TonePreset? tone;
@@ -436,6 +507,12 @@ class AiBar extends StatelessWidget {
                   : FilledButton.tonal(key: const ValueKey('ai-run'), onPressed: onRun, child: Text(tr('Write'))),
             ],
           ),
+          // Where Write sends to and the forwarding warning, always shown before a send.
+          if (state.next != null)
+            Padding(
+              padding: const EdgeInsets.only(top: AppSpace.xs, left: 26),
+              child: DestinationLine(destination: state.next!.destination, helperName: state.next!.name),
+            ),
           if (state.running || state.error.isNotEmpty)
             Padding(
               padding: const EdgeInsets.only(top: AppSpace.xs, left: 26),
@@ -494,7 +571,7 @@ class DiffBar extends StatelessWidget {
 
 /// Shows the masked snippets that would go to the AI once; the user unticks any. Returns the
 /// chosen ones, or null.
-Future<List<String>?> reviewToneSnippets(BuildContext context, List<String> snippets) => showDialog<List<String>>(
+Future<List<String>?> reviewToneSnippets(BuildContext context, List<String> snippets, {ReadyHelper? helper}) => showDialog<List<String>>(
       context: context,
       builder: (context) {
         final keep = List<bool>.filled(snippets.length, true);
@@ -509,6 +586,7 @@ Future<List<String>?> reviewToneSnippets(BuildContext context, List<String> snip
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Text(tr('These pieces of your sent mail go to the AI once, names, addresses and numbers masked. Untick any you would rather not send.'), style: Theme.of(context).textTheme.bodySmall),
+                  if (helper != null) ...[const SizedBox(height: AppSpace.xs), DestinationLine(destination: helper.destination, helperName: helper.name)],
                   const SizedBox(height: AppSpace.sm),
                   Expanded(
                     child: ListView(
@@ -543,6 +621,7 @@ Future<List<String>?> reviewToneSnippets(BuildContext context, List<String> snip
 /// The AI's or the rules' reason as the user reads it.
 ({String text, bool settings}) aiErrorText(Object e) {
   if (e is AiUnavailable) return (text: e.message, settings: e.settings);
+  if (e is AiNeedsApproval) return (text: tr('Not approved: nothing was sent.'), settings: false);
   if (e is AskError) return (text: e.message == 'cancelled' ? '' : trf('The AI could not answer: {0}', [e.message]), settings: false);
   if (e is RpcError) return (text: trf('Could not read the conversation: {0}', [e.message]), settings: false);
   return (text: '$e', settings: false);

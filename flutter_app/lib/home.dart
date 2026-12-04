@@ -384,6 +384,17 @@ class MailHomeState extends State<MailHome> {
     setState(() => summary = req);
     try {
       req.result = await service.summarize(accountId: account.id, threadKey: key, ids: ids, open: mail.viewFor, ownAddress: account.email, refresh: refresh);
+    } on AiNeedsApproval catch (e) {
+      // The first mail to a helper waits for the user's approval of its destination (nothing was
+      // sent); the card waits without a spinner, a yes summarises again.
+      req.running = false;
+      if (mounted && identical(summary, req)) setState(() => summary = null);
+      if (mounted && await approveHelper(context, service, e.helper)) {
+        if (mounted) unawaited(summarize(refresh: refresh));
+        return;
+      }
+      req.error = tr('Not approved: nothing was sent.');
+      if (mounted) setState(() => summary = req);
     } on Object catch (e) {
       final why = aiErrorText(e);
       req
@@ -697,11 +708,13 @@ class MailHomeState extends State<MailHome> {
   Widget? _summaryCard() {
     final req = summary;
     if (req == null || req.threadKey != mail.threadKey()) return null;
-    final helper = ai?.running?.helperName ?? ai?.log.where((e) => e.kind == AiKind.summary).firstOrNull?.helperName ?? tr('the AI');
+    final sent = ai?.log.where((e) => e.kind == AiKind.summary).firstOrNull;
+    final helper = ai?.running?.helperName ?? sent?.helperName ?? tr('the AI');
     return SummaryCard(
       key: ValueKey('summary-${req.threadKey}'),
       request: req,
       helperName: helper,
+      destination: sent?.destination,
       onCancel: () => ai?.cancel(),
       onRetry: () => unawaited(summarize(refresh: true)),
       onClose: () => setState(() => summary = null),

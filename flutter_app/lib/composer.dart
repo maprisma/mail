@@ -231,7 +231,17 @@ class ComposerState extends State<Composer> {
     }
     ai.barOpen = true;
     session.changed();
+    unawaited(_lookUpNext());
     WidgetsBinding.instance.addPostFrameCallback((_) => ai.inputFocus.requestFocus());
+  }
+
+  /// "Sends to …" in the AI bar: the helper the next Write goes to.
+  Future<void> _lookUpNext() async {
+    final session = this.session;
+    final next = await widget.ai?.nextHelper(session.account);
+    if (session.closed) return;
+    session.ai.next = next;
+    session.changed();
   }
 
   void closeAiBar() {
@@ -288,7 +298,7 @@ class ComposerState extends State<Composer> {
     try {
       String result;
       if (command == null && (isReply || own.isEmpty)) {
-        result = await service.reply(
+        result = await withApproval(context, service, () => service.reply(
           accountId: session.account,
           draftKey: session.draft.localId,
           threadIds: widget.threadIds,
@@ -298,9 +308,9 @@ class ComposerState extends State<Composer> {
           intent: input,
           currentDraft: own,
           tone: tone,
-        );
+        ));
       } else {
-        result = await service.rewrite(accountId: session.account, draftKey: session.draft.localId, draft: own, command: command, freeText: free, tone: tone, translateTo: translateTo);
+        result = await withApproval(context, service, () => service.rewrite(accountId: session.account, draftKey: session.draft.localId, draft: own, command: command, freeText: free, tone: tone, translateTo: translateTo));
       }
       if (session.closed || session.sending) return;
       if (session.body.text != before) {
@@ -329,6 +339,7 @@ class ComposerState extends State<Composer> {
       if (!session.closed) {
         ai.running = false;
         session.changed();
+        unawaited(_lookUpNext()); // an approval or another helper since
       }
     }
   }

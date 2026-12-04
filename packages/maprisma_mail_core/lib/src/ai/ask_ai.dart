@@ -18,11 +18,11 @@
 ///   belongs to this user or a system service (asked from the kernel over
 ///   netlink sock_diag, as `ss` does); a server that does not answer is an error ("Ollama is
 ///   not running"), nothing is started for an Ask and the question is sent once; a model an Ask
-///   loaded is unloaded again on request. They are never "local" (`local` false,
-///   `model_server` true): pi and Hermes are AI agents, and Ollama can forward a question to a
-///   cloud model, so Maprisma Mail does not promise that a question stays on this PC
-///   (maprisma-kit 0.3.3: only direct llama-server / LM Studio ids are local, and Mail has no
-///   such direct connection yet).
+///   loaded is unloaded again on request. Maprisma Mail never promises that a question stays
+///   anywhere (`local` false for every helper, `model_server` true for these): every helper's
+///   `destination` names where mail goes (pi/Hermes and the model server's address), shown with
+///   the warning that the helper may pass it on to other services (for example a cloud model),
+///   which Maprisma Mail cannot check; mail goes only to a destination the user approved.
 /// - Every other agent of Maprisma's helpers catalog (helpers_catalog.dart) that
 ///   is installed: run by the catalog's `ask` argv (one answer on stdout, no
 ///   tools or read-only), the same private folder and limits; its sign-in is
@@ -268,10 +268,23 @@ final _notChat = RegExp(
 }
 
 /// Why an Ask on [m] cannot run while its server does not answer: "Ollama is not running" for a
-/// provider on Ollama's port or named so, else "the local model server (`provider`) is not running".
+/// provider on Ollama's port or named so, else "your model server (`provider`) is not running".
 String serverDownMessage(LocalModel m) => m.port == ollamaPort || m.provider.toLowerCase().contains('ollama')
     ? tr("Ollama is not running")
-    : trf("the local model server ({0}) is not running", [m.provider]);
+    : trf("your model server ({0}) is not running", [m.provider]);
+
+/// Where a question to [name] goes: the helper, and for one on a model server that server's
+/// address ("pi · qwen3 through the model server “ollama” at 127.0.0.1:11434").
+String helperDestination(String name, LocalModel? server) => server == null
+    ? name
+    : trf("{0} through the model server “{1}” at {2}", [name, server.provider, '${server.host.contains(':') ? '[${server.host}]' : server.host}:${server.port}']);
+
+/// The warning shown with every destination (consent, the AI bar, the summary): Maprisma Mail
+/// cannot see where a helper sends what it gets.
+String forwardWarning(String helperName) => trf(
+  "{0} may pass your question on to other services (for example a cloud model); Maprisma Mail cannot check this.",
+  [helperName],
+);
 
 String localHelperId(LocalModel m) => 'pi:${m.provider}/${m.model}';
 String localKey(LocalModel m) => '${m.host}|${m.port}|${m.model}';
@@ -380,14 +393,15 @@ Future<List<Map<String, dynamic>>> helperStates(String home, Map<String, String>
         h.files.any((f) => FileSystemEntity.typeSync(p.join(home, f), followLinks: false) != FileSystemEntityType.notFound);
     var name = h.name;
     // runs on a model server on this PC (needs no sign-in), but is never "local": an AI agent
-    var modelServer = false;
+    LocalModel? server;
     if (h.id == 'pi' && pi?.model != null) {
       name = 'pi · ${pi!.model}';
-      modelServer = piLocalDefault;
+      server = piLocalDefault ? pi.local.firstWhere((m) => m.provider == pi.provider && m.model == pi.model) : null;
     } else if (h.id == 'hermes' && hermes?.model != null) {
       name = 'Hermes · ${hermes!.model}';
-      modelServer = hermes.local != null;
+      server = hermes.local;
     }
+    final modelServer = server != null;
     out.add({
       'id': h.id,
       'name': name,
@@ -395,8 +409,11 @@ Future<List<Map<String, dynamic>>> helperStates(String home, Map<String, String>
       'signed_in': installed && (signedIn || modelServer),
       'local': false,
       'model_server': modelServer,
+      'destination': helperDestination(name, server),
       'login': h.login,
-      'note': h.jail != null && !jail && found[h.argv.first] != null ? 'Needs bubblewrap (bwrap) to run jailed.' : h.note,
+      'note': h.jail != null && !jail && found[h.argv.first] != null
+          ? 'Needs bubblewrap (bwrap) to run jailed.'
+          : (modelServer ? forwardWarning(name) : h.note),
       'verified': h.verified,
     });
   }
@@ -409,18 +426,14 @@ Future<List<Map<String, dynamic>>> helperStates(String home, Map<String, String>
       'signed_in': true,
       'local': false,
       'model_server': true,
+      'destination': helperDestination('pi · ${m.model}', m),
       'login': '',
-      'note': '${trf("Your model server ({0}) through pi.", [m.provider])} $notLocalNote',
+      'note': forwardWarning('pi · ${m.model}'),
       'verified': true,
     });
   }
   return out;
 }
-
-/// Why a helper on a model server of this PC is not promised to stay on it (its note).
-String get notLocalNote => tr(
-  "Ollama can forward a question to a cloud model, and an AI agent can switch to an online one, so Maprisma Mail does not promise that it stays on this PC.",
-);
 
 /// The model server a helper runs on (on this PC), or null (an online agent, or unknown).
 LocalModel? localModelOf(String? helperId, String home) {

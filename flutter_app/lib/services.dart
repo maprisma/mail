@@ -81,7 +81,8 @@ final class MailServices {
       environment: Map.of(env),
       sharedSettingsFile: sharedAiSettingsFile(configHome),
       stateDir: where.state,
-      accountSetting: (id) => '${(store.read()['ai_accounts'] as Map)[id] ?? 'helper'}',
+      // fail closed: an unreadable settings file or ai_accounts is no AI for any account
+      accountSetting: store.aiAccountSetting,
       debugLog: () => store.read()['ai_debug_log'] == true,
     )..pruneDebugLog();
     // The debug log keeps 24 hours also while Mail stays open without new AI calls.

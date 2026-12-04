@@ -1,5 +1,7 @@
 /// Maprisma Mail's own settings (`~/.config/maprisma-mail/settings.json`): written atomically,
-/// unknown keys kept, broken values fall back to their defaults.
+/// unknown keys kept, broken values fall back to their defaults — except the per-account AI
+/// switch ([SettingsStore.aiAccountSetting]): a file that exists but cannot be read, or an
+/// `ai_accounts` that is not valid, turns AI off for every account until it reads cleanly.
 library;
 
 import 'dart:convert';
@@ -21,6 +23,9 @@ const settingDefaults = <String, Object?>{
   'ai_tone': 'mine',
   'ai_debug_log': false,
 };
+
+/// [SettingsStore.aiAccountSetting] for a settings file that cannot be read.
+const aiSettingsUnreadable = 'unreadable';
 
 final class SettingsStore {
   SettingsStore(this.file);
@@ -50,8 +55,9 @@ final class SettingsStore {
         'window_size' => v is List && v.length == 2 && v.every((x) => x is int && x > 0 && x <= 20000),
         // Hyprland: the window's place [x, y] (layout pixels, may be negative), saved when it moved.
         'window_position' => v is List && v.length == 2 && v.every((x) => x is int && x.abs() <= 100000),
-        // Per account: 'off' | 'local' | 'helper' (missing = helper).
-        'ai_accounts' => v is Map && v.length <= 200 && v.entries.every((e) => e.key is String && const {'off', 'local', 'helper'}.contains(e.value)),
+        // Per account: 'off' | 'approved' (only helpers approved in Settings › AI) | 'helper'
+        // (missing = helper); 'local' of 0.10.2 reads as 'approved' (its approvals start empty).
+        'ai_accounts' => v is Map && v.length <= 200 && v.entries.every((e) => e.key is String && const {'off', 'local', 'approved', 'helper'}.contains(e.value)),
         'ai_tone' => v is String && const {'mine', 'direct', 'warm', 'formal'}.contains(v),
         'ai_debug_log' => v is bool,
         // The last Microsoft Application (client) ID (a public client: not a secret).
@@ -59,16 +65,34 @@ final class SettingsStore {
         _ => true,
       };
 
-  Map<String, dynamic> _raw() {
+  /// The account's AI switch: 'off' | 'approved' | 'helper' (no entry = 'helper'), or
+  /// [aiSettingsUnreadable] when the file exists but cannot be read (too large, not JSON, not an
+  /// object, a link, unreadable) or its `ai_accounts` is not valid: no AI for any account then
+  /// (fail closed), never the default.
+  String aiAccountSetting(String accountId) {
+    final raw = _rawOrNull();
+    if (raw == null) return aiSettingsUnreadable;
+    if (!raw.containsKey('ai_accounts')) return 'helper';
+    final v = raw['ai_accounts'];
+    if (!valid('ai_accounts', v)) return aiSettingsUnreadable;
+    final mode = (v as Map)[accountId] ?? 'helper';
+    return mode == 'local' ? 'approved' : '$mode';
+  }
+
+  /// The raw file: {} when it does not exist, null when it exists but cannot be read.
+  Map<String, dynamic>? _rawOrNull() {
     try {
+      if (FileSystemEntity.typeSync(file, followLinks: false) == FileSystemEntityType.notFound) return {};
       final f = File(file);
-      if (!f.existsSync() || f.lengthSync() > 256 * 1024) return {};
+      if (FileSystemEntity.isLinkSync(file) || f.lengthSync() > 256 * 1024) return null;
       final v = jsonDecode(f.readAsStringSync());
-      return v is Map ? Map<String, dynamic>.from(v) : {};
+      return v is Map ? Map<String, dynamic>.from(v) : null;
     } on Object {
-      return {};
+      return null;
     }
   }
+
+  Map<String, dynamic> _raw() => _rawOrNull() ?? {};
 
   /// Sets [key] (refusing a value that is not valid for it) and writes the file.
   /// Saving `'native'` for `'skin'` removes the key from disk so the default stays clean.
