@@ -325,6 +325,32 @@ void main() {
     File(file).deleteSync();
     Link(file).createSync('${dir.path}/real.json');
     expect(store.aiAccountSetting('a'), aiSettingsUnreadable, reason: 'a link is not followed');
+    // SettingsStore.set() refuses to overwrite a symlink or corrupt/FIFO file (fail-closed survives window resize/move).
+    expect(() => store.set('window_size', [800, 600]), throwsA(isA<FileSystemException>()), reason: 'symlink is not replaced');
+    expect(FileSystemEntity.isLinkSync(file), isTrue);
+    expect(store.aiAccountSetting('a'), aiSettingsUnreadable);
+    Link(file).deleteSync();
+
+    File(file).writeAsStringSync('not json');
+    expect(() => store.set('window_size', [800, 600]), throwsA(isA<FileSystemException>()), reason: 'corrupt file is not reset to defaults');
+    expect(File(file).readAsStringSync(), 'not json');
+    expect(store.aiAccountSetting('a'), aiSettingsUnreadable);
+    File(file).deleteSync();
+
+    // FIFO does not block read or write and stays unreadable.
+    final mkfifo = Process.runSync('mkfifo', [file]);
+    if (mkfifo.exitCode == 0) {
+      expect(store.aiAccountSetting('a'), aiSettingsUnreadable, reason: 'FIFO does not block');
+      expect(() => store.set('window_size', [800, 600]), throwsA(isA<FileSystemException>()));
+      File(file).deleteSync();
+    }
+
+    // Valid write creates a 0600 file and preserves broken ai_accounts (still fail-closed).
+    store.set('window_size', [800, 600]);
+    expect(File(file).statSync().modeString(), 'rw-------');
+    File(file).writeAsStringSync('{"ai_accounts": "broken"}');
+    store.set('window_size', [900, 700]);
+    expect(store.aiAccountSetting('a'), aiSettingsUnreadable);
   });
 
   group('service', () {
@@ -593,6 +619,122 @@ void main() {
       expect(prompts.last, isNot(contains('482913')));
       expect(s.ids.first, 'm9', reason: '#1 is the oldest of the newest 12');
       expect(ai.cachedSummary('long', 'm20')!.ids.length, 12);
+    });
+
+    test('round 2: destination changes within 60 s are re-checked and AskRunner uses the verified LocalModel', () async {
+      final bin = Directory('${dir.path}/bin')..createSync();
+      File('${bin.path}/pi').writeAsStringSync('#!/bin/sh\necho ran > "\$HOME/pi-ran"\n');
+      Process.runSync('chmod', ['755', '${bin.path}/pi']);
+      final closedA = await ServerSocket.bind('127.0.0.1', 0);
+      final portA = closedA.port;
+      await closedA.close();
+      final openB = await ServerSocket.bind('127.0.0.1', 0);
+      addTearDown(openB.close);
+      final portB = openB.port;
+      Directory('${dir.path}/.pi/agent').createSync(recursive: true);
+      final modelsFile = File('${dir.path}/.pi/agent/models.json');
+      modelsFile.writeAsStringSync('{"providers": {"ollama": {"baseUrl": "http://127.0.0.1:$portA/v1", "models": [{"id": "qwen3"}]}}}');
+      final env = {'PATH': '${bin.path}:/usr/bin:/bin', 'HOME': dir.path};
+      final sharedFile = '${dir.path}/shared-r2.json';
+      File(sharedFile).writeAsStringSync('{"helper": "pi:ollama/qwen3"}');
+      final ai = MailAi(
+        home: dir.path,
+        environment: env,
+        sharedSettingsFile: sharedFile,
+        stateDir: '${dir.path}/state',
+        accountSetting: (_) => 'helper',
+        debugLog: () => false,
+      );
+      // Warm cache via nextHelper, then approve portA.
+      final first = await ai.nextHelper('a');
+      expect(first!.id, 'pi:ollama/qwen3');
+      expect(first.destination, contains('127.0.0.1:$portA'));
+      ai.approve(first);
+      // Config changes to portB within the 60 s window -> helperFor and rewrite must NOT send on stale approval.
+      modelsFile.writeAsStringSync('{"providers": {"ollama": {"baseUrl": "http://127.0.0.1:$portB/v1", "models": [{"id": "qwen3"}]}}}');
+      await expectLater(
+        ai.helperFor('a'),
+        throwsA(isA<AiNeedsApproval>().having((e) => e.helper.destination, 'destination', contains('127.0.0.1:$portB'))),
+      );
+      await expectLater(
+        ai.rewrite(accountId: 'a', draftKey: 'd', draft: 'Hi', command: RewriteCommand.polish),
+        throwsA(isA<AiNeedsApproval>().having((e) => e.helper.destination, 'destination', contains('127.0.0.1:$portB'))),
+      );
+      expect(File('${dir.path}/pi-ran').existsSync(), isFalse);
+      // Passing verified LocalModel (closed portA) into AskRunner.run ignores open portB in models.json.
+      final runner = AskRunner(home: dir.path, environment: env);
+      const verified = (provider: 'ollama', model: 'qwen3', host: '127.0.0.1', port: 0);
+      await expectLater(
+        runner.run('pi:ollama/qwen3', 'mail', localModel: (model: (provider: verified.provider, model: verified.model, host: verified.host, port: portA))),
+        throwsA(isA<AskError>().having((e) => e.message, 'message', 'Ollama is not running')),
+      );
+      expect(File('${dir.path}/pi-ran').existsSync(), isFalse);
+    });
+
+    test('round 2: approvalList includes stored approvals for non-ready or moved helpers; back-to-back writes are atomic', () async {
+      final moved = {'id': 'pi:llama/qwen', 'name': 'pi · qwen', 'installed': true, 'signed_in': true, 'destination': 'pi · qwen at 127.0.0.1:9090'};
+      final ai = MailAi(
+        home: dir.path,
+        environment: const {},
+        sharedSettingsFile: '${dir.path}/none.json',
+        stateDir: '${dir.path}/state',
+        accountSetting: (_) => 'helper',
+        debugLog: () => false,
+        statesOverride: () => [
+          {'id': 'claude', 'name': 'Claude Code', 'installed': true, 'signed_in': true, 'destination': 'Claude Code'},
+          {'id': 'codex', 'name': 'Codex', 'installed': true, 'signed_in': false, 'destination': 'Codex'},
+          moved,
+        ],
+      );
+      // Rapid back-to-back writes via PrivateFolder.replace never hit EEXIST or leave temp files.
+      for (var i = 0; i < 10; i++) {
+        ai.approve((id: 'claude', name: 'Claude Code', destination: 'Claude Code'));
+        ai.approve((id: 'codex', name: 'Codex', destination: 'Codex'));
+        ai.approve((id: 'pi:llama/qwen', name: 'pi · qwen', destination: 'pi · qwen at 127.0.0.1:8080'));
+      }
+      final files = Directory(ai.stateDir).listSync().map((e) => e.path.split('/').last).toList();
+      expect(files, ['ai-approvals.json']);
+      final list = await ai.approvalList();
+      expect(list.where((e) => e.helper.id == 'claude' && e.approved), hasLength(1));
+      expect(list.where((e) => e.helper.id == 'codex' && e.approved && e.helper.name == 'Codex'), hasLength(1));
+      expect(list.where((e) => e.helper.id == 'pi:llama/qwen' && !e.approved && e.helper.destination.contains('9090')), hasLength(1));
+      expect(list.where((e) => e.helper.id == 'pi:llama/qwen' && e.approved && e.helper.destination.contains('8080')), hasLength(1));
+      ai.revoke('codex');
+      ai.revoke('pi:llama/qwen');
+      final after = await ai.approvalList();
+      expect(after.where((e) => e.helper.id == 'codex'), isEmpty);
+      expect(after.where((e) => e.helper.id == 'pi:llama/qwen' && e.approved), isEmpty);
+    });
+
+    test('round 2: cached summaries keep their own helperName and destination; French Sends uses present tense', () async {
+      var useSecond = false;
+      final ai = MailAi(
+        home: dir.path,
+        environment: const {},
+        sharedSettingsFile: '${dir.path}/none.json',
+        stateDir: '${dir.path}/state',
+        accountSetting: (_) => 'helper',
+        debugLog: () => false,
+        askOverride: (_, _) async => '{"summary":"S"}',
+        statesOverride: () => useSecond
+            ? [{'id': 'codex', 'name': 'Codex', 'installed': true, 'signed_in': true, 'destination': 'Codex'}]
+            : [{'id': 'claude', 'name': 'Claude Code', 'installed': true, 'signed_in': true, 'destination': 'Claude Code'}],
+      );
+      ai.approve((id: 'claude', name: 'Claude Code', destination: 'Claude Code'));
+      ai.approve((id: 'codex', name: 'Codex', destination: 'Codex'));
+      final s1 = await ai.summarize(accountId: 'a', threadKey: 't1', ids: ['m1'], open: open, ownAddress: 'me@x.de');
+      expect(s1.helperName, 'Claude Code');
+      expect(s1.destination, 'Claude Code');
+      useSecond = true;
+      final s2 = await ai.summarize(accountId: 'a', threadKey: 't2', ids: ['m2'], open: open, ownAddress: 'me@x.de');
+      expect(s2.helperName, 'Codex');
+      expect(s2.destination, 'Codex');
+      expect(ai.cachedSummary('t1', 'm1')!.helperName, 'Claude Code');
+      expect(ai.cachedSummary('t1', 'm1')!.destination, 'Claude Code');
+      configureLanguage('fr');
+      addTearDown(() => configureLanguage('en'));
+      expect(trf('Sends to {0}.', ['Claude Code']), 'Envoie à Claude Code.');
+      expect(trf('Sent to {0}.', ['Claude Code']), 'Envoyé à Claude Code.');
     });
   });
 }

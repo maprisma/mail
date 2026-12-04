@@ -210,4 +210,106 @@ void main() {
     await settle(tester);
     expect(find.byKey(const ValueKey('ai-diff')), findsOneWidget);
   });
+
+  testWidgets('round 2: cached summary keeps its own helper/destination across threads', (tester) async {
+    var useCodex = false;
+    await openWindow(tester, ai: (dir, store) {
+      final ai = MailAi(
+        home: dir.path,
+        environment: const {},
+        sharedSettingsFile: '${dir.path}/none.json',
+        stateDir: '${dir.path}/state',
+        accountSetting: store.aiAccountSetting,
+        debugLog: () => false,
+        askOverride: (_, _) async => useCodex ? '{"summary":"Report ready."}' : '{"summary":"Lunch planned."}',
+        statesOverride: () => useCodex
+            ? [{'id': 'codex', 'name': 'Codex', 'installed': true, 'signed_in': true, 'destination': 'Codex'}]
+            : [{'id': 'claude', 'name': 'Claude Code', 'installed': true, 'signed_in': true, 'destination': 'Claude Code'}],
+      );
+      ai.approve((id: 'claude', name: 'Claude Code', destination: 'Claude Code'));
+      ai.approve((id: 'codex', name: 'Codex', destination: 'Codex'));
+      return ai;
+    });
+    await tester.tap(find.text('Lunch on Friday?'));
+    await settle(tester);
+    await key(tester, LogicalKeyboardKey.keyS, shift: true, character: 'S');
+    await settle(tester);
+    expect(find.text('Sent to Claude Code. $warning'), findsOneWidget);
+
+    useCodex = true;
+    await tester.tap(find.text('Quarterly report'));
+    await settle(tester);
+    await key(tester, LogicalKeyboardKey.keyS, shift: true, character: 'S');
+    await settle(tester);
+    expect(find.textContaining('Sent to Codex.'), findsOneWidget);
+
+    // Revisiting thread 1 keeps Claude Code (not Codex from the latest summary log entry).
+    await tester.tap(find.text('Lunch on Friday?'));
+    await settle(tester);
+    expect(find.text('Lunch planned.'), findsOneWidget);
+    expect(find.text('Sent to Claude Code. $warning'), findsOneWidget);
+    expect(find.textContaining('Sent to Codex.'), findsNothing);
+  });
+
+  testWidgets('round 2: composer refreshes Sends to on From change and after returning from Settings', (tester) async {
+    final w = await openWindow(tester, ai: fakeAi((_) => 'Ok.'));
+    w.services.settings.set('ai_accounts', {'jmap:robin@fastmail.example': 'off'});
+    await key(tester, LogicalKeyboardKey.keyC, character: 'c');
+    await tester.tap(find.byKey(const ValueKey('compose-ai')));
+    await settle(tester);
+    expect(find.text('Sends to Claude Code. $warning'), findsOneWidget);
+
+    // Switching From to the account with AI off clears the stale destination.
+    await tester.tap(find.byKey(const ValueKey('compose-from')));
+    await settle(tester);
+    await tester.tap(find.text('robin@fastmail.example').last);
+    await settle(tester);
+    expect(find.byKey(const ValueKey('ai-destination')), findsNothing);
+
+    // Switching back shows it again.
+    await tester.tap(find.byKey(const ValueKey('compose-from')));
+    await settle(tester);
+    await tester.tap(find.text('Robin Example <me@example.org>').last);
+    await settle(tester);
+    expect(find.text('Sends to Claude Code. $warning'), findsOneWidget);
+
+    // Visiting Settings and turning AI off for the active account refreshes on return.
+    await key(tester, LogicalKeyboardKey.comma, ctrl: true);
+    w.services.settings.set('ai_accounts', {'imap:me@example.org': 'off', 'jmap:robin@fastmail.example': 'off'});
+    await tester.tap(find.byKey(const ValueKey('settings-back')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('ai-bar')), findsOneWidget);
+    expect(find.byKey(const ValueKey('ai-destination')), findsNothing);
+  });
+
+  testWidgets('round 2: Settings › AI lists and revokes stored approvals for non-ready and moved helpers', (tester) async {
+    final w = await openWindow(tester, ai: (dir, store) {
+      final ai = MailAi(
+        home: dir.path,
+        environment: const {},
+        sharedSettingsFile: '${dir.path}/none.json',
+        stateDir: '${dir.path}/state',
+        accountSetting: store.aiAccountSetting,
+        debugLog: () => false,
+        statesOverride: () => [
+          {'id': 'codex', 'name': 'Codex', 'installed': true, 'signed_in': false, 'destination': 'Codex'},
+          {'id': 'pi:llama/qwen', 'name': 'pi · qwen', 'installed': true, 'signed_in': true, 'destination': 'pi · qwen at 127.0.0.1:9090'},
+        ],
+      );
+      ai.approve((id: 'codex', name: 'Codex', destination: 'Codex'));
+      ai.approve((id: 'pi:llama/qwen', name: 'pi · qwen', destination: 'pi · qwen at 127.0.0.1:8080'));
+      return ai;
+    });
+    await key(tester, LogicalKeyboardKey.comma, ctrl: true);
+    await settle(tester);
+    await tester.ensureVisible(find.byKey(const ValueKey('settings-ai-revoke-codex')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('settings-ai-revoke-codex')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings-ai-revoke-pi:llama/qwen')), findsOneWidget);
+    expect(find.byKey(const ValueKey('settings-ai-approve-pi:llama/qwen')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('settings-ai-revoke-codex')));
+    await settle(tester);
+    expect(w.services.ai!.approvals().containsKey('codex'), isFalse);
+    expect(find.byKey(const ValueKey('settings-ai-revoke-codex')), findsNothing);
+  });
 }

@@ -391,7 +391,7 @@ class _ApprovalsRowState extends State<_ApprovalsRow> {
         ),
         for (final e in l ?? const <({ReadyHelper helper, bool approved})>[])
           SettingsItem(
-            key: ValueKey('settings-ai-approval-${e.helper.id}'),
+            key: ValueKey('settings-ai-approval-${e.helper.id}-${e.approved ? 'approved' : 'ready'}'),
             title: e.helper.name,
             description: '${trf('Sends to {0}.', [e.helper.destination])} ${forwardWarning(e.helper.name)}',
             trailing: e.approved

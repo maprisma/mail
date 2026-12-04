@@ -63,6 +63,7 @@ class MailHomeState extends State<MailHome> {
   SummaryRequest? summary;
   NotifierListenable? _ai;
   String _lastThread = '';
+  String _lastCacheKey = '';
   MailAi? get ai => widget.services.ai;
 
   ReaderMode get mode => ReaderMode.values.byName(widget.settings['reader_mode'] as String? ?? 'reading');
@@ -95,13 +96,23 @@ class MailHomeState extends State<MailHome> {
   void _changed() {
     // Another conversation: its summary is another one (a running one is cancelled).
     final thread = mail.reader == null ? '' : mail.threadKey();
+    final loading = mail.reader?.loading ?? false;
+    final cacheKey = thread.isEmpty || loading ? '' : '$thread|${mail.threadIds().last}';
     if (thread != _lastThread) {
       _lastThread = thread;
       ai?.threadChanged(thread.isEmpty ? null : thread);
-      final cached = thread.isEmpty || mail.reader!.loading ? null : ai?.cachedSummary(thread, mail.threadIds().last);
-      summary = cached == null ? null : (SummaryRequest(thread, mail.threadIds())
-        ..result = cached
-        ..running = false);
+      summary = null;
+    }
+    if (cacheKey != _lastCacheKey) {
+      _lastCacheKey = cacheKey;
+      final cached = cacheKey.isEmpty ? null : ai?.cachedSummary(thread, mail.threadIds().last);
+      if (cached != null) {
+        summary = SummaryRequest(thread, mail.threadIds())
+          ..result = cached
+          ..helperName = cached.helperName
+          ..destination = cached.destination
+          ..running = false;
+      }
     }
     // The action reached the server: its Undo button goes (it would only say too late).
     if (_undoShown && !mail.canUndo && mounted) {
@@ -383,7 +394,11 @@ class MailHomeState extends State<MailHome> {
     final req = SummaryRequest(key, ids);
     setState(() => summary = req);
     try {
-      req.result = await service.summarize(accountId: account.id, threadKey: key, ids: ids, open: mail.viewFor, ownAddress: account.email, refresh: refresh);
+      final res = await service.summarize(accountId: account.id, threadKey: key, ids: ids, open: mail.viewFor, ownAddress: account.email, refresh: refresh);
+      req
+        ..result = res
+        ..helperName = res.helperName
+        ..destination = res.destination;
     } on AiNeedsApproval catch (e) {
       // The first mail to a helper waits for the user's approval of its destination (nothing was
       // sent); the card waits without a spinner, a yes summarises again.
@@ -708,13 +723,20 @@ class MailHomeState extends State<MailHome> {
   Widget? _summaryCard() {
     final req = summary;
     if (req == null || req.threadKey != mail.threadKey()) return null;
-    final sent = ai?.log.where((e) => e.kind == AiKind.summary).firstOrNull;
-    final helper = ai?.running?.helperName ?? sent?.helperName ?? tr('the AI');
+    final job = ai?.running;
+    final thisJob = job != null && job.kind == AiKind.summary && job.key == req.threadKey ? job : null;
+    String? nonEmpty(String? s) => s != null && s.isNotEmpty ? s : null;
+    final helper = req.running
+        ? (nonEmpty(thisJob?.helperName) ?? nonEmpty(req.helperName) ?? tr('the AI'))
+        : (nonEmpty(req.helperName) ?? nonEmpty(req.result?.helperName) ?? tr('the AI'));
+    final destination = req.running
+        ? (nonEmpty(thisJob?.destination) ?? nonEmpty(req.destination))
+        : (nonEmpty(req.destination) ?? nonEmpty(req.result?.destination));
     return SummaryCard(
       key: ValueKey('summary-${req.threadKey}'),
       request: req,
       helperName: helper,
-      destination: sent?.destination,
+      destination: destination,
       onCancel: () => ai?.cancel(),
       onRetry: () => unawaited(summarize(refresh: true)),
       onClose: () => setState(() => summary = null),

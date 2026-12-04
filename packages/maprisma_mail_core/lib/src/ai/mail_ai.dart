@@ -118,11 +118,11 @@ final class MailAi extends Notifier {
 
   _Job? _job;
 
-  /// The running job: its kind and key (thread or draft) and its helper ('' while it is still
-  /// being prepared), else null.
-  ({AiKind kind, String key, String helperName})? get running {
+  /// The running job: its kind and key (thread or draft), its helper and destination ('' while
+  /// it is still being prepared), else null.
+  ({AiKind kind, String key, String helperName, String destination})? get running {
     final j = _job;
-    return j == null ? null : (kind: j.kind, key: j.key, helperName: j.helperName);
+    return j == null ? null : (kind: j.kind, key: j.key, helperName: j.helperName, destination: j.destination);
   }
 
   String lastError = '';
@@ -146,7 +146,9 @@ final class MailAi extends Notifier {
   /// The helper this account may use now, or why none: [AiUnavailable], or [AiNeedsApproval]
   /// when it would be a helper the user has not approved yet for its current destination (the
   /// app asks, [approve]s and tries again). Nothing is ever sent without that approval.
-  Future<ReadyHelper> helperFor(String accountId) async {
+  Future<ReadyHelper> helperFor(String accountId, {bool fresh = true}) async => (await _resolveHelper(accountId, fresh: fresh)).helper;
+
+  Future<({ReadyHelper helper, LocalModel? localModel})> _resolveHelper(String accountId, {bool fresh = true}) async {
     final setting = accountSetting(accountId);
     if (setting == aiSettingsUnreadable) {
       throw AiUnavailable(tr('Maprisma Mail’s settings (~/.config/maprisma-mail/settings.json) can’t be read: no mail goes to an AI until they can.'));
@@ -172,7 +174,7 @@ final class MailAi extends Notifier {
     final choice = validSharedHelperId(raw) ? raw as String : sharedHelperAuto;
     // Automatic's order of every Maprisma app (llama-server / LM Studio, then Ollama, AI agents
     // last); resolveSharedHelper below picks in the same order.
-    final states = automaticSharedOrder(await helperStatesCached());
+    final states = automaticSharedOrder(await helperStatesCached(fresh: fresh));
     final ready = [
       for (final s in states)
         if (s['installed'] == true && s['signed_in'] == true) s,
@@ -203,7 +205,8 @@ final class MailAi extends Notifier {
     final s = usable.firstWhere((x) => x['id'] == id);
     final helper = (id: id, name: '${s['name']}', destination: destinationOf(s));
     if (!isApproved(s)) throw AiNeedsApproval(helper);
-    return helper;
+    final server = s['server'];
+    return (helper: helper, localModel: server is LocalModel ? server : null);
   }
 
   /// The helper [helperFor] would use, approved or not yet (for "Sends to …" before a send), or
@@ -260,14 +263,28 @@ final class MailAi extends Notifier {
     notify();
   }
 
-  /// Every ready helper and whether it is approved for its current destination (Settings › AI).
+  /// Every ready helper and whether it is approved for its current destination, plus any
+  /// persisted approvals not matched by a ready helper (e.g. signed out, uninstalled, or moved
+  /// to another address) so every stored approval stays visible and revocable in Settings › AI.
   Future<List<({ReadyHelper helper, bool approved})>> approvalList() async {
+    final states = automaticSharedOrder(await helperStatesCached(fresh: true));
     final approved = approvals();
-    return [
-      for (final s in automaticSharedOrder(await helperStatesCached(fresh: true)))
-        if (s['installed'] == true && s['signed_in'] == true)
-          (helper: (id: '${s['id']}', name: '${s['name']}', destination: destinationOf(s)), approved: approved[s['id']] == destinationOf(s)),
-    ];
+    final matched = <String>{};
+    final out = <({ReadyHelper helper, bool approved})>[];
+    for (final s in states) {
+      if (s['installed'] != true || s['signed_in'] != true) continue;
+      final id = '${s['id']}';
+      final dest = destinationOf(s);
+      final isApproved = approved[id] == dest;
+      if (isApproved) matched.add(id);
+      out.add((helper: (id: id, name: '${s['name']}', destination: dest), approved: isApproved));
+    }
+    final names = {for (final s in states) '${s['id']}': '${s['name']}'};
+    for (final e in approved.entries) {
+      if (matched.contains(e.key)) continue;
+      out.add((helper: (id: e.key, name: names[e.key] ?? e.key, destination: e.value), approved: true));
+    }
+    return out;
   }
 
   /// The cached summary of [threadKey] at its latest message [latestId].
@@ -309,23 +326,28 @@ final class MailAi extends Notifier {
     if (j.cancelled) throw AskError('cancelled');
   }
 
-  Future<ReadyHelper> _helper(_Job j, String accountId) async {
-    final h = await helperFor(accountId);
+  Future<({ReadyHelper helper, LocalModel? localModel})> _helper(_Job j, String accountId) async {
+    final resolved = await _resolveHelper(accountId, fresh: true);
     _check(j);
-    j.helperName = h.name;
+    j
+      ..helperName = resolved.helper.name
+      ..destination = resolved.helper.destination;
     notify();
-    return h;
+    return resolved;
   }
 
   /// Sends [prompt] (the last check for a cancel comes right before).
-  Future<String> _ask(_Job j, ReadyHelper helper, String accountId, String prompt) async {
+  Future<String> _ask(_Job j, ({ReadyHelper helper, LocalModel? localModel}) target, String accountId, String prompt) async {
     _check(j);
+    final helper = target.helper;
     final entry = AiLogEntry(kind: j.kind, helperId: helper.id, helperName: helper.name, accountId: accountId, prompt: prompt, destination: helper.destination);
     log.insert(0, entry);
     if (log.length > logMax) log.removeRange(logMax, log.length);
     notify();
     try {
-      final answer = askOverride != null ? await askOverride!(helper.id, prompt) : await runner.run(helper.id, prompt);
+      final answer = askOverride != null
+          ? await askOverride!(helper.id, prompt)
+          : await runner.run(helper.id, prompt, localModel: (model: target.localModel));
       _check(j);
       entry
         ..result = 'done'
@@ -384,12 +406,16 @@ final class MailAi extends Notifier {
     if (!refresh && _summaries.containsKey(cacheKey)) return _summaries[cacheKey]!;
     final j = _begin(AiKind.summary, threadKey);
     try {
-      final helper = await _helper(j, accountId); // fail fast, before reading the thread
+      final target = await _helper(j, accountId); // fail fast, before reading the thread
       final messages = await threadMessages(accountId, ids, open, ownAddress: ownAddress, check: () => _check(j));
       final tag = frameTag();
       final prompt = summaryPrompt(framedThread: frameMessages(messages, tag), tag: tag, userAddress: ownAddress, language: currentLanguage);
-      final answer = await _ask(j, helper, accountId, prompt);
-      final parsed = parseSummary(answer, messages.length)?.withIds([for (final m in messages) m.id]);
+      final answer = await _ask(j, target, accountId, prompt);
+      final parsed = parseSummary(answer, messages.length)?.withMeta(
+        ids: [for (final m in messages) m.id],
+        helperName: target.helper.name,
+        destination: target.helper.destination,
+      );
       if (parsed == null) {
         lastError = tr('The AI did not answer in the expected form. Try again.');
         lastErrorFor = (kind: AiKind.summary, key: threadKey);
@@ -582,19 +608,17 @@ final class _Job {
   final AiKind kind;
   final String key;
   String helperName = '';
+  String destination = '';
   bool cancelled = false;
 }
 
 /// Replaces [path] with [text]: a new 0600 file in its private folder, then renamed over it.
 void writePrivateFile(String path, String text) {
   final dir = p.dirname(path);
-  makePrivateFolder(dir);
   final folder = PrivateFolder.open(dir);
-  final tmp = '.${p.basename(path)}.$pid.${DateTime.now().microsecondsSinceEpoch}.tmp';
   try {
-    folder.writeNew(tmp, utf8.encode(text));
+    folder.replace(p.basename(path), utf8.encode(text));
   } finally {
     folder.close();
   }
-  File(p.join(dir, tmp)).renameSync(path);
 }

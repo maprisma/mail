@@ -178,6 +178,10 @@ class ComposerState extends State<Composer> {
   void initState() {
     super.initState();
     session.addListener(_changed);
+    if (ai.barOpen) {
+      ai.next = null;
+      unawaited(_lookUpNext());
+    }
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted) return;
       // A reply starts in the text, a new message in To.
@@ -222,6 +226,8 @@ class ComposerState extends State<Composer> {
   DraftAi get ai => session.ai;
   bool get isReply => session.draft.kind == DraftKind.reply || session.draft.kind == DraftKind.replyAll;
 
+  int _nextLookup = 0;
+
   /// Ctrl+/: opens the AI bar (or focuses it), a second time closes it.
   void toggleAiBar() {
     if (widget.ai == null || session.sending) return;
@@ -230,6 +236,7 @@ class ComposerState extends State<Composer> {
       return;
     }
     ai.barOpen = true;
+    ai.next = null;
     session.changed();
     unawaited(_lookUpNext());
     WidgetsBinding.instance.addPostFrameCallback((_) => ai.inputFocus.requestFocus());
@@ -238,8 +245,10 @@ class ComposerState extends State<Composer> {
   /// "Sends to …" in the AI bar: the helper the next Write goes to.
   Future<void> _lookUpNext() async {
     final session = this.session;
-    final next = await widget.ai?.nextHelper(session.account);
-    if (session.closed) return;
+    final account = session.account;
+    final serial = ++_nextLookup;
+    final next = await widget.ai?.nextHelper(account);
+    if (session.closed || !mounted || serial != _nextLookup || session.account != account) return;
     session.ai.next = next;
     session.changed();
   }
@@ -548,8 +557,11 @@ class ComposerState extends State<Composer> {
                         onChanged: sending
                             ? null
                             : (v) {
-                                session.account = v ?? session.account;
+                                if (v == null || v == session.account) return;
+                                session.account = v;
+                                session.ai.next = null;
                                 session.changed();
+                                if (ai.barOpen) unawaited(_lookUpNext());
                               },
                       ),
                     ),
@@ -576,7 +588,7 @@ class ComposerState extends State<Composer> {
                     AiBar(
                       state: ai,
                       isReply: isReply,
-                      helperName: widget.ai!.running?.helperName ?? tr('the AI'),
+                      helperName: (widget.ai!.running?.helperName.isNotEmpty ?? false) ? widget.ai!.running!.helperName : tr('the AI'),
                       onRun: () => unawaited(runAi()),
                       onCancel: cancelAi,
                       onClose: closeAiBar,

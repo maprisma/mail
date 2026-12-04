@@ -409,6 +409,7 @@ Future<List<Map<String, dynamic>>> helperStates(String home, Map<String, String>
       'signed_in': installed && (signedIn || modelServer),
       'local': false,
       'model_server': modelServer,
+      'server': server,
       'destination': helperDestination(name, server),
       'login': h.login,
       'note': h.jail != null && !jail && found[h.argv.first] != null
@@ -426,6 +427,7 @@ Future<List<Map<String, dynamic>>> helperStates(String home, Map<String, String>
       'signed_in': true,
       'local': false,
       'model_server': true,
+      'server': m,
       'destination': helperDestination('pi · ${m.model}', m),
       'login': '',
       'note': forwardWarning('pi · ${m.model}'),
@@ -875,14 +877,22 @@ final class AskRunner {
   /// One answer from [helperId] for [prompt]; throws [AskError].
   /// [web]: the helper may search and read the web (only helpers with web
   /// tools, see [Helper.web]); otherwise it has none.
-  Future<String> run(String helperId, String prompt, {Duration timeout = askTimeout, bool web = false}) async {
+  /// [localModel]: when provided (including `(model: null)` for a non-model-server helper),
+  /// uses that already-verified destination directly instead of re-reading pi/Hermes config files.
+  Future<String> run(
+    String helperId,
+    String prompt, {
+    Duration timeout = askTimeout,
+    bool web = false,
+    ({LocalModel? model})? localModel,
+  }) async {
     if (_busy) throw AskError(tr("another Ask is running"));
     _busy = true;
     _cancelled = false;
     try {
       final helper = helperFor(helperId);
       if (helper == null) throw AskError(tr("unknown helper"));
-      final local = localModelOf(helperId, home);
+      final local = localModel != null ? localModel.model : localModelOf(helperId, home);
       if (helper.id == 'pi' && helperId != 'pi' && local == null) throw AskError(tr("unknown helper"));
       final extra = <String>[];
       bool? before;

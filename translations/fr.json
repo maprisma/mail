@@ -533,7 +533,7 @@
   "Only helpers I approved": "Seulement les assistants que j’ai autorisés",
   "Only when you ask, Maprisma Mail sends to {0}: the conversation or your draft, cleaned first (hidden text, quotes and signatures removed; codes, passwords and card numbers masked), and for My tone the pieces you pick.": "Seulement quand vous le demandez, Maprisma Mail envoie à {0} : la conversation ou votre brouillon, nettoyés d’abord (texte caché, citations et signatures retirés ; codes, mots de passe et numéros de carte masqués), et pour Mon ton les extraits que vous choisissez.",
   "Send mail to {0}?": "Envoyer des mails à {0} ?",
-  "Sends to {0}.": "Envoyé à {0}.",
+  "Sends to {0}.": "Envoie à {0}.",
   "Sent to {0}.": "Envoyé à {0}.",
   "Take back": "Retirer",
   "The Ask AI rules in Maprisma Settings cannot be read: no mail goes to an AI until they can.": "Les règles Ask AI de Paramètres Maprisma sont illisibles : aucun mail ne va à une IA tant qu’elles ne le sont pas.",

@@ -7,6 +7,7 @@ library;
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
 const settingDefaults = <String, Object?>{
@@ -79,35 +80,51 @@ final class SettingsStore {
     return mode == 'local' ? 'approved' : '$mode';
   }
 
-  /// The raw file: {} when it does not exist, null when it exists but cannot be read.
-  Map<String, dynamic>? _rawOrNull() {
+  static const _maxBytes = 256 * 1024;
+
+  static Map<String, dynamic>? _decode(List<int>? bytes) {
+    if (bytes == null) return null;
     try {
-      if (FileSystemEntity.typeSync(file, followLinks: false) == FileSystemEntityType.notFound) return {};
-      final f = File(file);
-      if (FileSystemEntity.isLinkSync(file) || f.lengthSync() > 256 * 1024) return null;
-      final v = jsonDecode(f.readAsStringSync());
+      final v = jsonDecode(utf8.decode(bytes));
       return v is Map ? Map<String, dynamic>.from(v) : null;
-    } on Object {
+    } on FormatException {
       return null;
     }
+  }
+
+  /// The raw file: {} when it does not exist, null when it exists but cannot be read.
+  Map<String, dynamic>? _rawOrNull() {
+    final found = readOwnFile(file, maxBytes: _maxBytes);
+    return found.missing ? {} : _decode(found.bytes);
   }
 
   Map<String, dynamic> _raw() => _rawOrNull() ?? {};
 
   /// Sets [key] (refusing a value that is not valid for it) and writes the file.
   /// Saving `'native'` for `'skin'` removes the key from disk so the default stays clean.
+  /// Refuses to overwrite an existing file that cannot be read (so a corrupt or refused file
+  /// stays fail-closed instead of being reset to defaults).
   void set(String key, Object? value) {
-    final Map<String, dynamic> next;
-    if (key == 'skin' && (value == null || value == 'native')) {
-      next = {..._raw()}..remove('skin');
-    } else {
-      if (!valid(key, value)) throw ArgumentError.value(value, key);
-      next = {..._raw(), key: value};
+    final removeSkin = key == 'skin' && (value == null || value == 'native');
+    if (!removeSkin && !valid(key, value)) throw ArgumentError.value(value, key);
+    final dir = p.dirname(file);
+    final name = p.basename(file);
+    final folder = PrivateFolder.open(dir);
+    try {
+      final found = folder.readOwn(name, maxBytes: _maxBytes);
+      final existing = found.missing ? <String, dynamic>{} : _decode(found.bytes);
+      if (existing == null) throw FileSystemException('Settings file cannot be read', file);
+      final next = <String, dynamic>{...existing};
+      if (removeSkin) {
+        next.remove('skin');
+      } else {
+        next[key] = value;
+      }
+      final bytes = utf8.encode('${const JsonEncoder.withIndent('  ').convert(next)}\n');
+      if (bytes.length > _maxBytes) throw FileSystemException('Settings file would be too large', file);
+      folder.replace(name, bytes);
+    } finally {
+      folder.close();
     }
-    final dir = Directory(p.dirname(file));
-    if (!dir.existsSync()) dir.createSync(recursive: true);
-    final tmp = File('$file.tmp.$pid');
-    tmp.writeAsStringSync('${const JsonEncoder.withIndent('  ').convert(next)}\n', flush: true);
-    tmp.renameSync(file);
   }
 }

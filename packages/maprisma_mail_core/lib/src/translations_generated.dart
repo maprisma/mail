@@ -1699,7 +1699,7 @@ const catalogs = <String, Map<String, String>>{
     "Sending in {0} s — Alt+Z takes it back": "Envoi dans {0} s — Alt+Z le rappelle",
     "Sending tone samples is switched off in Maprisma Settings › AI.": "L'envoi d'extraits de ton est désactivé dans Paramètres Maprisma › IA.",
     "Sending…": "Envoi…",
-    "Sends to {0}.": "Envoyé à {0}.",
+    "Sends to {0}.": "Envoie à {0}.",
     "Sent": "Envoyés",
     "Sent to {0}.": "Envoyé à {0}.",
     "Server": "Serveur",

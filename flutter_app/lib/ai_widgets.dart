@@ -121,7 +121,7 @@ class AiPill extends StatelessWidget {
     final last = ai.log.firstOrNull;
     if (running == null && last == null) return const SizedBox.shrink();
     final label = running != null
-        ? trf('{0} → {1}…', [aiKindName(running.kind), running.helperName])
+        ? trf('{0} → {1}…', [aiKindName(running.kind), running.helperName.isEmpty ? tr('the AI') : running.helperName])
         : '${sizeText(last!.promptBytes)} → ${last.helperName}';
     return Padding(
       padding: const EdgeInsets.only(right: AppSpace.sm),
@@ -207,6 +207,8 @@ final class SummaryRequest {
   final String threadKey;
   final List<String> ids;
   ThreadSummary? result;
+  String helperName = '';
+  String destination = '';
   String error = '';
   bool settingsLink = false;
   bool running = true;
@@ -244,7 +246,7 @@ class SummaryCard extends StatelessWidget {
         const SizedBox(width: AppSpace.sm),
         TextButton(key: const ValueKey('summary-cancel'), onPressed: onCancel, child: Text(tr('Cancel'))),
       ]));
-      if (destination != null) children.add(DestinationLine(destination: destination!, helperName: helperName, sent: true));
+      if (destination != null) children.add(DestinationLine(destination: destination!, helperName: helperName));
     } else if (r == null) {
       children
         ..add(head(tr('No summary'), actions: [
