@@ -1,5 +1,5 @@
 {
-  "version": 2,
+  "version": 4,
   "helpers": [
     {
       "id": "claude",
@@ -12,10 +12,9 @@
           "--tools",
           "",
           "--strict-mcp-config",
-          "--no-session-persistence",
-          "{prompt}"
+          "--no-session-persistence"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -39,9 +38,9 @@
           "--ephemeral",
           "--color",
           "never",
-          "{prompt}"
+          "-"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -72,14 +71,14 @@
       "ask": {
         "argv": [
           "agy",
-          "-p",
-          "{prompt}",
+          "--input-format",
+          "stream-json",
           "--output-format",
-          "text",
+          "stream-json",
           "--mode=plan",
           "--sandbox"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -117,10 +116,9 @@
           "--sandbox",
           "enabled",
           "--output-format",
-          "text",
-          "{prompt}"
+          "text"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -137,8 +135,6 @@
       "ask": {
         "argv": [
           "copilot",
-          "-p",
-          "{prompt}",
           "-s",
           "--no-ask-user",
           "--deny-tool=shell",
@@ -146,7 +142,7 @@
           "--deny-tool=url",
           "--deny-tool=memory"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -182,7 +178,6 @@
           "grok",
           "--no-auto-update",
           "-p",
-          "{prompt}",
           "--output-format",
           "plain",
           "--permission-mode",
@@ -190,7 +185,7 @@
           "--sandbox",
           "read-only"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": null,
       "verified": false
@@ -202,13 +197,15 @@
       "ask": {
         "argv": [
           "hermes",
+          "chat",
+          "--query-file",
+          "-",
+          "--oneshot",
           "-t",
           "todo",
-          "--ignore-rules",
-          "-z",
-          "{prompt}"
+          "--ignore-rules"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -229,10 +226,9 @@
           "omp",
           "-p",
           "--no-tools",
-          "--no-extensions",
-          "{prompt}"
+          "--no-extensions"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -253,9 +249,10 @@
           "exec",
           "--config-override",
           "{\"tools\":{\"deny\":[\"*\"]}}",
-          "{prompt}"
+          "--message-file",
+          "-"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
@@ -276,10 +273,9 @@
           "pi",
           "-p",
           "--no-tools",
-          "--no-approve",
-          "{prompt}"
+          "--no-approve"
         ],
-        "stdin": false
+        "stdin": true
       },
       "task": {
         "argv": [
