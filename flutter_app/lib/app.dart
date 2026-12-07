@@ -8,6 +8,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
+import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart';
 import 'package:maprisma_ui/window_style.dart';
 
@@ -23,7 +24,7 @@ final windowShot = GlobalKey(debugLabel: 'window');
 /// Maprisma Mail's window in the desktop's colours and corners (re-read while it runs), with
 /// the family's Esc, F12, Language, Corners and remembered size.
 class MailApp extends StatefulWidget {
-  const MailApp({super.key, required this.services, this.look = const {}, this.relook = const Duration(seconds: 5), this.screenshots, this.words = const [], this.barState});
+  const MailApp({super.key, required this.services, this.look = const {}, this.relook = const Duration(seconds: 5), this.screenshots, this.words = const [], this.barState, this.updater, this.startUpdater = false});
   final MailServices services;
 
   /// The start's words (`--compose`, `--check`, `--page settings`); a second start's come
@@ -40,6 +41,8 @@ class MailApp extends StatefulWidget {
 
   /// Where F12 saves its pictures (tests); null: ~/Pictures/Maprisma Mail.
   final String? screenshots;
+  final Updater? updater;
+  final bool startUpdater;
   @override
   State<MailApp> createState() => MailAppState();
 }
@@ -54,6 +57,8 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
   Timer? _relook, _lookCooling;
   /// Maprisma Settings › App windows: see-through windows for all Maprisma apps (window_style.dart).
   WindowStyleWatcher? _windowStyle;
+  late final Updater _updater;
+  late final bool _ownsUpdater;
   String _title = '';
   bool _busy = false;
   /// What the runner was told about Settings › Keep checking … (null: nothing yet).
@@ -101,6 +106,20 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     configureLanguage(settings['language'] as String?);
+    _ownsUpdater = widget.updater == null;
+    _updater = widget.updater ??
+        Updater(
+          UpdateApp(
+            id: 'mail',
+            repo: 'maprisma/mail',
+            assetPrefix: 'Maprisma-Mail',
+            version: '0.10.6',
+          ),
+          language: currentLanguage,
+        );
+    if (widget.startUpdater && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      unawaited(_updater.start());
+    }
     WidgetsBinding.instance.addObserver(this);
     esc.attach();
     _pendingWords = List.of(widget.words);
@@ -141,6 +160,9 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     _windowPlace.dispose();
     _relook?.cancel();
     _windowStyle?.dispose();
+    if (_ownsUpdater) {
+      _updater.dispose();
+    }
     _lookCooling?.cancel();
     super.dispose();
   }
@@ -324,6 +346,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
         settings: settings,
         onSetting: setSetting,
         openUrl: widget.services.openUrl,
+        updater: _updater,
       ),
     );
   }

@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 import 'package:maprisma_ui/settings.dart';
+import 'package:maprisma_ui/update.dart';
 
 import 'ai_widgets.dart';
 import 'app_look.dart';
@@ -15,12 +16,13 @@ import 'theme.dart';
 /// Maprisma Mail's settings: the family's Window section (Language, Corners, F12), reading and
 /// sending, the accounts (add, remove), and About with omamail's credit.
 class MailSettingsPage extends StatelessWidget {
-  const MailSettingsPage({super.key, required this.services, required this.settings, required this.onSetting, required this.onAddAccount, required this.onBack, required this.onRemoved});
+  const MailSettingsPage({super.key, required this.services, required this.settings, required this.onSetting, required this.onAddAccount, required this.onBack, required this.onRemoved, this.updater});
   final MailServices services;
   final Map<String, dynamic> settings;
   final void Function(String key, Object? value) onSetting;
   final VoidCallback onAddAccount, onBack;
   final ValueChanged<String> onRemoved;
+  final Updater? updater;
 
   Future<void> _remove(BuildContext context, MailAccount account) async {
     var deleteSecret = !services.omamailInstalled;
@@ -186,6 +188,11 @@ class MailSettingsPage extends StatelessWidget {
                   ),
                 ],
               ),
+              if (updater != null)
+                UpdateSettingsSection(
+                  updater: updater!,
+                  language: currentLanguage,
+                ),
               SettingsSection(
                 title: tr('About'),
                 children: [

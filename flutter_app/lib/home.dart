@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
+import 'package:maprisma_ui/update.dart';
 
 import 'ai_widgets.dart';
 import 'app_look.dart';
@@ -28,7 +29,7 @@ LayoutMode layoutFor(double width) => width >= 1100 ? LayoutMode.wide : (width >
 enum SidePage { none, setup, settings }
 
 class MailHome extends StatefulWidget {
-  const MailHome({super.key, required this.services, required this.listenable, required this.settings, required this.onSetting, this.openUrl});
+  const MailHome({super.key, required this.services, required this.listenable, required this.settings, required this.onSetting, this.openUrl, this.updater});
   final MailServices services;
   final MailListenable listenable;
   final Map<String, dynamic> settings;
@@ -36,6 +37,7 @@ class MailHome extends StatefulWidget {
 
   /// Opens a link (tests record it); null: xdg-open.
   final void Function(String url)? openUrl;
+  final Updater? updater;
   @override
   State<MailHome> createState() => MailHomeState();
 }
@@ -626,6 +628,7 @@ class MailHomeState extends State<MailHome> {
           onAddAccount: openSetup,
           onBack: () => setState(() => page = SidePage.none),
           onRemoved: (id) => unawaited(mail.accountRemoved(id)),
+          updater: widget.updater,
         ),
       );
     }
@@ -822,6 +825,15 @@ class MailHomeState extends State<MailHome> {
           ],
           Expanded(child: Align(alignment: Alignment.center, child: ConstrainedBox(constraints: const BoxConstraints(maxWidth: 560), child: searchField))),
           const SizedBox(width: AppSpace.md),
+          if (widget.updater != null) ...[
+            UpdateHeaderButton(
+              updater: widget.updater!,
+              onOpenSettings: openSettings,
+              language: currentLanguage,
+              compact: layout == LayoutMode.compact,
+            ),
+            const SizedBox(width: AppSpace.xs),
+          ],
           IconButton(key: const ValueKey('refresh'), tooltip: '${tr('Check for mail')} (F5)', onPressed: () => unawaited(mail.refresh()), icon: const Icon(Icons.refresh)),
           if (layout == LayoutMode.compact)
             IconButton(key: const ValueKey('compact-settings'), tooltip: tr('Settings'), onPressed: openSettings, icon: const Icon(Icons.settings_outlined)),

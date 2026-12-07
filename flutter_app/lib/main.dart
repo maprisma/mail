@@ -26,6 +26,6 @@ Future<void> main(List<String> args) async {
     desktop: detectDesktop(Platform.environment, 'MAPRISMA_MAIL_DESKTOP'),
   ).catchError((_) => <String, dynamic>{});
   final services = await MailServices.start(paths: paths);
-  runApp(MailApp(services: services, look: look, words: args, barState: BarStateFile.fromEnvironment()));
+  runApp(MailApp(services: services, look: look, words: args, barState: BarStateFile.fromEnvironment(), startUpdater: true));
   unawaited(services.mail.start());
 }
