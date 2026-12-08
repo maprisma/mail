@@ -33,14 +33,24 @@ enum Message {
     Status(Status),
 }
 
-/// The window's state every 2 s (a tiny file in memory, and its process in /proc).
+/// The window's state every 2 s (a tiny file in memory, read when it changed, and its process in
+/// /proc); the language when the settings file changed. Sent on only when something changed.
 fn watch() -> Subscription<Message> {
     Subscription::run(|| {
         cosmic::iced::stream::channel(8, |mut output: cosmic::iced::futures::channel::mpsc::Sender<Message>| async move {
             let paths = Paths::session();
+            let mut reader = state::Reader::default();
+            let mut settings = mail_bar::stamp::Watch::default();
+            let mut last: Option<Status> = None;
             loop {
-                mail_bar::i18n::set_language(&paths.language());
-                let _ = output.try_send(Message::Status(state::read(&paths, Path::new("/proc"))));
+                let language_changed = settings.changed(&paths.settings());
+                if language_changed {
+                    mail_bar::i18n::set_language(&paths.language());
+                }
+                let status = reader.read(&paths, Path::new("/proc"));
+                if (language_changed || last.as_ref() != Some(&status)) && output.try_send(Message::Status(status.clone())).is_ok() {
+                    last = Some(status);
+                }
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         })

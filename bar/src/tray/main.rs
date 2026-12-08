@@ -11,6 +11,7 @@ use mail_bar::paths::Paths;
 use mail_bar::programs::Programs;
 use mail_bar::state::{self, Look, Status};
 use mail_bar::{SNI_ID, TRAY_NAME};
+mod watcher;
 use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
 use tokio::sync::{Mutex, mpsc};
 use zbus::{
@@ -321,6 +322,18 @@ fn command(programs: &Programs, action: Action) -> Option<mail_bar::programs::Co
     })
 }
 
+/// Starts a command in the background (stdin closed); a task on the tray's one thread reaps it.
+fn start(c: mail_bar::programs::Command) {
+    match tokio::process::Command::new(&c.program).args(&c.args).stdin(std::process::Stdio::null()).spawn() {
+        Ok(mut child) => {
+            tokio::spawn(async move {
+                let _ = child.wait().await;
+            });
+        }
+        Err(e) => eprintln!("maprisma-mail bar: {}: {e}", c.program.display()),
+    }
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let paths = Paths::session();
@@ -339,45 +352,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Err(zbus::Error::NameTaken) => return Ok(()),
         Err(error) => return Err(error.into()),
     }
-    // Register with the watcher, again whenever it changes (Plasma or the shell restarted).
-    let watcher_connection = connection.clone();
-    tokio::spawn(async move {
-        let mut registered = String::new();
-        loop {
-            let owner = match zbus::fdo::DBusProxy::new(&watcher_connection).await {
-                Ok(p) => p.get_name_owner("org.kde.StatusNotifierWatcher".try_into().unwrap()).await.map(|s| s.to_string()).unwrap_or_default(),
-                Err(_) => String::new(),
-            };
-            if owner.is_empty() {
-                registered.clear();
-            } else if owner != registered
-                && let Ok(proxy) = zbus::Proxy::new(&watcher_connection, owner.as_str(), "/StatusNotifierWatcher", "org.kde.StatusNotifierWatcher").await
-                && proxy.call::<_, _, ()>("RegisterStatusNotifierItem", &(TRAY_NAME,)).await.is_ok()
-            {
-                registered = owner;
-            }
-            tokio::time::sleep(Duration::from_secs(2)).await;
-        }
-    });
+    // Register with the watcher now and whenever one (re)appears (Plasma or the shell restarted).
+    tokio::spawn(watcher::keep_registered(connection.clone(), TRAY_NAME.into()));
     // At login: Mail starts hidden and checks in the background, so the icon shows new mail.
-    if paths.start_in_background(&state::read(&paths, Path::new("/proc"))) {
-        programs.background().spawn_logged();
+    let mut reader = state::Reader::default();
+    if paths.start_in_background(&reader.read(&paths, Path::new("/proc"))) {
+        start(programs.background());
     }
-    // The window's state every 2 s (a tiny file in memory, and its process in /proc).
+    // The window's state every 2 s (a tiny file in memory, read when it changed, and its
+    // process in /proc); the language when the settings file changed.
     let mut tick = tokio::time::interval(Duration::from_secs(2));
     let mut language = mail_bar::i18n::current();
+    let mut settings = mail_bar::stamp::Watch::default();
+    settings.changed(&paths.settings()); // read above
     loop {
         tokio::select! {
             _ = tick.tick() => {
-                mail_bar::i18n::set_language(&paths.language());
+                if settings.changed(&paths.settings()) {
+                    mail_bar::i18n::set_language(&paths.language());
+                }
                 let now = mail_bar::i18n::current();
                 let language_changed = now != language;
                 language = now;
-                refresh(&state, &connection, state::read(&paths, Path::new("/proc")), language_changed).await?;
+                refresh(&state, &connection, reader.read(&paths, Path::new("/proc")), language_changed).await?;
             }
             Some(action) = rx.recv() => {
                 match command(&programs, action) {
-                    Some(c) => c.spawn_logged(),
+                    Some(c) => start(c),
                     None => return Ok(()),
                 }
                 // the window answers quickly: look again soon after a click

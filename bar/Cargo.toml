@@ -25,8 +25,9 @@ applet = ["dep:libcosmic"]
 
 [dependencies]
 zbus = { version = "5", default-features = false, features = ["tokio"] }
-tokio = { version = "1", features = ["process", "io-util", "time", "macros", "rt", "rt-multi-thread", "sync"] }
+tokio = { version = "1", features = ["process", "io-util", "time", "macros", "rt", "sync"] }
 serde_json = "1"
+futures-util = { version = "0.3", default-features = false }
 
 [dependencies.libcosmic]
 git = "https://github.com/pop-os/libcosmic"
@@ -38,3 +39,4 @@ optional = true
 
 [profile.release]
 lto = "thin"
+strip = true

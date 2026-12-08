@@ -63,15 +63,37 @@ pub fn window_alive(proc: &Path, p: Process) -> bool {
 
 /// The state now: from the file when its window runs, else closed.
 pub fn read(paths: &Paths, proc: &Path) -> Status {
-    let Some(file) = paths.state() else { return Status::default() };
+    Reader::default().read(paths, proc)
+}
+
+/// The file's values, or None when it is missing, too large, a link or broken.
+fn read_file(file: &Path) -> Option<(Process, Status)> {
     // a few hundred bytes; anything much larger is not ours
-    let Ok(meta) = std::fs::symlink_metadata(&file) else { return Status::default() };
+    let meta = std::fs::symlink_metadata(file).ok()?;
     if !meta.is_file() || meta.len() > 4096 {
-        return Status::default();
+        return None;
     }
-    match std::fs::read_to_string(&file).ok().as_deref().and_then(parse_state) {
-        Some((process, status)) if window_alive(proc, process) => status,
-        _ => Status::default(),
+    std::fs::read_to_string(file).ok().as_deref().and_then(parse_state)
+}
+
+/// [read] for a bar that looks every few seconds: the file is read again only when it changed;
+/// whether its window still runs is checked every time.
+#[derive(Clone, Debug, Default)]
+pub struct Reader {
+    watch: crate::stamp::Watch,
+    parsed: Option<(Process, Status)>,
+}
+
+impl Reader {
+    pub fn read(&mut self, paths: &Paths, proc: &Path) -> Status {
+        let Some(file) = paths.state() else { return Status::default() };
+        if self.watch.changed(&file) {
+            self.parsed = read_file(&file);
+        }
+        match &self.parsed {
+            Some((process, status)) if window_alive(proc, *process) => status.clone(),
+            _ => Status::default(),
+        }
     }
 }
 
@@ -256,6 +278,29 @@ mod tests {
             assert_eq!(read(&paths, &proc), Status::default(), "a link is not followed");
         }
         assert_eq!(read(&Paths { runtime: None, ..paths }, &proc), Status::default());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn reader_reads_only_changes() {
+        let root = temp("reader");
+        let proc = root.join("proc");
+        let paths = Paths { home: root.clone(), config: root.join("config"), runtime: Some(root.join("run")) };
+        let mut r = Reader::default();
+        assert_eq!(r.read(&paths, &proc), Status::default(), "no file: closed");
+        std::fs::create_dir_all(root.join("run")).unwrap();
+        std::fs::create_dir_all(proc.join("4242")).unwrap();
+        let stat = "4242 (maprisma-mail) S 1 4242 4242 0 -1 4194560 100 0 0 0 5 3 0 0 20 0 30 0 5000 1000 50";
+        std::fs::write(proc.join("4242/stat"), stat).unwrap();
+        std::fs::write(proc.join("4242/comm"), "maprisma-mail\n").unwrap();
+        std::fs::write(paths.state().unwrap(), r#"{"version":1,"pid":4242,"start":5000,"unread":3,"accounts":1}"#).unwrap();
+        assert_eq!(r.read(&paths, &proc).unread, 3, "a new file is read");
+        std::fs::write(paths.state().unwrap(), r#"{"version":1,"pid":4242,"start":5000,"unread":7,"accounts":1}"#).unwrap();
+        assert_eq!(r.read(&paths, &proc).unread, 7, "a changed file is read again");
+        std::fs::remove_dir_all(proc.join("4242")).unwrap();
+        assert_eq!(r.read(&paths, &proc), Status::default(), "same file, its window gone: closed");
+        std::fs::remove_file(paths.state().unwrap()).unwrap();
+        assert_eq!(r.read(&paths, &proc), Status::default());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -3218,6 +3218,7 @@ dependencies = [
 name = "maprisma-mail-bar"
 version = "0.4.0"
 dependencies = [
+ "futures-util",
  "libcosmic",
  "serde_json",
  "tokio",
