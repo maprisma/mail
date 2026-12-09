@@ -12,64 +12,43 @@ import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 import 'helpers.dart';
 
 void main() {
-  test('appSkins order and normalizeSkin', () {
-    expect(appSkins, ['native', 'synthwave', 'cozy', 'terminal', 'disco', 'zen']);
-    expect(normalizeSkin(null), 'native');
-    expect(normalizeSkin(''), 'native');
-    expect(normalizeSkin('unknown'), 'native');
-    expect(normalizeSkin('  Synthwave '), 'synthwave');
-    for (final s in appSkins) {
-      expect(normalizeSkin(s), s);
-    }
-  });
+  // The skins themselves (ids, colours, recipes) are tested in maprisma-kit; here only the
+  // app's wrapper: the kit's classic recipe with the app's corner radius.
+  group('App Skins wrapper', () {
+    const colors = {'background': '#202020', 'foreground': '#eeeeee', 'accent': '#3584e4'};
 
-  test('skinStyle returns exact palettes for all 5 non-native skins and null for native', () {
-    expect(skinStyle('native'), isNull);
-    expect(skinStyle(null), isNull);
-    expect(skinStyle('bogus'), isNull);
+    test('applySkinToTheme is the kit applySkin with the app corners', () {
+      final base = appTheme(Brightness.dark, colors, 10);
+      expect(identical(applySkinToTheme(base, 'native'), base), isTrue);
+      expect(identical(applySkinToTheme(base, null), base), isTrue);
+      for (final id in appSkins.skip(1)) {
+        expect(applySkinToTheme(base, id) == applySkin(base, id, radius: 10), isTrue, reason: id);
+        expect(applySkinToTheme(base, id, radius: 4) == applySkin(base, id, radius: 4), isTrue, reason: id);
+      }
+      final card = applySkinToTheme(base, 'zen').cardTheme.shape! as RoundedRectangleBorder;
+      expect(card.borderRadius, BorderRadius.circular(10));
+      final plain = ThemeData();
+      expect((applySkinToTheme(plain, 'zen').cardTheme.shape! as RoundedRectangleBorder).borderRadius, BorderRadius.circular(12));
+      expect(applySkinToTheme(base, 'disco').extension<AppSkin>()!.skin, 'disco');
+    });
 
-    final synth = skinStyle('synthwave')!;
-    expect(synth.accent, const Color(0xffff2e93));
-    expect(synth.borderTint, const Color(0xff00e5ff));
-    expect(synth.bgTint, const Color(0xff3a1259));
-    expect(synth.windowBg, const Color(0xff130924));
-    expect(synth.foreground, const Color(0xfff4eaff));
-    expect(synth.borderWidth, 1.5);
-    expect(synth.toDesktopColors()['accent'], '#ff2e93');
-    expect(synth.toDesktopColors()['background'], '#130924');
-    expect(synth.toDesktopColors()['foreground'], '#f4eaff');
+    test('appTheme takes the skin colours over the desktop palette', () {
+      for (final id in appSkins.skip(1)) {
+        final style = skinStyle(id)!;
+        final theme = appTheme(Brightness.light, colors, 10, skin: id);
+        expect(theme.colorScheme.primary, style.accent, reason: id);
+        // Parts the skin itself leaves alone come from the merged palette, not the desktop's.
+        expect(theme.cardColor, style.windowBg, reason: id);
+      }
+      expect(appTheme(Brightness.light, colors, 10, skin: 'native').colorScheme.primary, const Color(0xff3584e4));
+    });
 
-    final cozy = skinStyle('cozy')!;
-    expect(cozy.accent, const Color(0xfff09a36));
-    expect(cozy.borderTint, const Color(0xffe0822a));
-    expect(cozy.bgTint, const Color(0xff593012));
-    expect(cozy.windowBg, const Color(0xff21150e));
-    expect(cozy.foreground, const Color(0xfff5e8d6));
-    expect(cozy.borderWidth, 1.25);
-
-    final terminal = skinStyle('terminal')!;
-    expect(terminal.accent, const Color(0xff2ce868));
-    expect(terminal.borderTint, const Color(0xff22c55e));
-    expect(terminal.bgTint, const Color(0xff0d381a));
-    expect(terminal.windowBg, const Color(0xff09130b));
-    expect(terminal.foreground, const Color(0xffd2fce0));
-    expect(terminal.borderWidth, 1.25);
-
-    final disco = skinStyle('disco')!;
-    expect(disco.accent, const Color(0xffd946ef));
-    expect(disco.borderTint, const Color(0xfffacc15));
-    expect(disco.bgTint, const Color(0xff4c1666));
-    expect(disco.windowBg, const Color(0xff1c0c2b));
-    expect(disco.foreground, const Color(0xfff8ecff));
-    expect(disco.borderWidth, 1.5);
-
-    final zen = skinStyle('zen')!;
-    expect(zen.accent, const Color(0xff52b798));
-    expect(zen.borderTint, const Color(0xff64c2a4));
-    expect(zen.bgTint, const Color(0xff1e3832));
-    expect(zen.windowBg, const Color(0xff141d1c));
-    expect(zen.foreground, const Color(0xffe2f0ec));
-    expect(zen.borderWidth, 1.0);
+    test('skin labels go through the app catalog', () {
+      configureLanguage('de');
+      addTearDown(() => configureLanguage('en'));
+      expect(skinLabel('native', tr), 'Nativ');
+      expect(skinLabel('zen', tr), 'Zen');
+    });
   });
 
   test('applySkinToTheme keeps native untouched and composes cleanly with withWindowAlpha', () {
