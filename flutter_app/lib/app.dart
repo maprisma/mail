@@ -111,7 +111,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
             id: 'mail',
             repo: 'maprisma/mail',
             assetPrefix: 'Maprisma-Mail',
-            version: '0.10.9',
+            version: '0.10.10',
           ),
           language: currentLanguage,
         );

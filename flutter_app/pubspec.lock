@@ -260,7 +260,7 @@ packages:
       path: "../packages/maprisma_mail_core"
       relative: true
     source: path
-    version: "0.10.9"
+    version: "0.10.10"
   maprisma_ui:
     dependency: "direct main"
     description:
