@@ -3,13 +3,14 @@ description: Maprisma Mail's core in pure Dart (omamail backend supervision, JSO
 publish_to: none
 version: 0.10.9
 environment:
-  sdk: '>=3.8.0 <4.0.0'
+  sdk: ^3.9.0
 dependencies:
   maprisma_core_kit:
     git:
       url: https://github.com/maprisma/maprisma-kit.git
-      ref: 1ba01ed20b111e85f18df3008d8efe2acc151e88 # v0.4.1
       path: packages/maprisma_core_kit
+      tag_pattern: v{{version}}
+    version: ^0.5.0
   path: ^1.9.1
   ffi: ^2.2.0
 dev_dependencies:
