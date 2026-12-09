@@ -1,6 +1,7 @@
 #include "my_application.h"
 
 #include "desktop_session.h"
+#include "maprisma_window.h"
 
 #include <flutter_linux/flutter_linux.h>
 
@@ -48,60 +49,8 @@ static GtkWindow* main_window(GApplication* application) {
   return windows == nullptr ? nullptr : GTK_WINDOW(windows->data);
 }
 
-// --- the window's size (Maprisma layout rule 5a) ---------------------------------
-
-// The monitor the window is on, else the largest one (the window is not placed yet).
-static GdkMonitor* size_monitor(GtkWindow* window) {
-  GdkDisplay* display = gtk_widget_get_display(GTK_WIDGET(window));
-  GdkWindow* gdk_window = gtk_widget_get_window(GTK_WIDGET(window));
-  if (gdk_window != nullptr && gtk_widget_get_mapped(GTK_WIDGET(window))) {
-    GdkMonitor* at = gdk_display_get_monitor_at_window(display, gdk_window);
-    if (at != nullptr) return at;
-  }
-  GdkMonitor* best = nullptr;
-  gint best_area = 0;
-  for (gint i = 0; i < gdk_display_get_n_monitors(display); i++) {
-    GdkMonitor* monitor = gdk_display_get_monitor(display, i);
-    GdkRectangle area;
-    gdk_monitor_get_workarea(monitor, &area);
-    if (area.width * area.height > best_area) {
-      best = monitor;
-      best_area = area.width * area.height;
-    }
-  }
-  return best;
-}
-
-// "size" [width, height]: the saved size, at most the screen's work area, at least 420 x 320.
-static void resize_clamped(GtkWindow* window, gint width, gint height) {
-  GdkMonitor* monitor = size_monitor(window);
-  if (monitor != nullptr) {
-    GdkRectangle area;
-    gdk_monitor_get_workarea(monitor, &area);
-    if (area.width > 0) width = MIN(width, area.width);
-    if (area.height > 0) height = MIN(height, area.height);
-  }
-  gtk_window_resize(window, MAX(width, 420), MAX(height, 320));
-}
-
-// "geometry": {width, height, free}; free = shown and neither maximized, fullscreen nor tiled
-// (only a size the user gave it is saved).
-static FlValue* window_geometry(GtkWindow* window) {
-  gint width = 0, height = 0;
-  gtk_window_get_size(window, &width, &height);
-  GdkWindow* gdk_window = gtk_widget_get_window(GTK_WIDGET(window));
-  GdkWindowState state = gdk_window != nullptr ? gdk_window_get_state(gdk_window) : (GdkWindowState)0;
-  // Hyprland reports every window as maximised and tiled, floating ones too: there only full
-  // screen means the size isn't the user's (the maprisma-app rule).
-  GdkWindowState busy = (GdkWindowState)(GDK_WINDOW_STATE_FULLSCREEN |
-      (maprisma_on_hyprland() ? 0 : (GDK_WINDOW_STATE_MAXIMIZED | GDK_WINDOW_STATE_TILED)));
-  gboolean free = gtk_widget_get_visible(GTK_WIDGET(window)) && (state & busy) == 0;
-  FlValue* map = fl_value_new_map();
-  fl_value_set_string_take(map, "width", fl_value_new_int(width));
-  fl_value_set_string_take(map, "height", fl_value_new_int(height));
-  fl_value_set_string_take(map, "free", fl_value_new_bool(free));
-  return map;
-}
+// The window's size (Maprisma layout rule 5a) and the header bar's colours: maprisma_window.h
+// (the kit's copy, kept byte-identical; tools/check-runner.py checks).
 
 static void run_pending(MyApplication* self);
 static void request_quit(MyApplication* self);
@@ -132,8 +81,8 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
         fl_value_get_length(args) == 2 &&
         fl_value_get_type(fl_value_get_list_value(args, 0)) == FL_VALUE_TYPE_INT &&
         fl_value_get_type(fl_value_get_list_value(args, 1)) == FL_VALUE_TYPE_INT) {
-      resize_clamped(window, (gint)fl_value_get_int(fl_value_get_list_value(args, 0)),
-                     (gint)fl_value_get_int(fl_value_get_list_value(args, 1)));
+      maprisma_resize_clamped(window, (gint)fl_value_get_int(fl_value_get_list_value(args, 0)),
+                              (gint)fl_value_get_int(fl_value_get_list_value(args, 1)), 420, 320);
     }
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (g_strcmp0(name, "busy") == 0) {
@@ -174,7 +123,7 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(nullptr));
   } else if (g_strcmp0(name, "geometry") == 0) {
     GtkWindow* window = main_window(g_application_get_default());
-    g_autoptr(FlValue) geometry = window != nullptr ? window_geometry(window) : fl_value_new_null();
+    g_autoptr(FlValue) geometry = window != nullptr ? maprisma_window_geometry(window) : fl_value_new_null();
     response = FL_METHOD_RESPONSE(fl_method_success_response_new(geometry));
   } else {
     response = FL_METHOD_RESPONSE(fl_method_not_implemented_response_new());

@@ -1,6 +1,6 @@
-import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_core_kit/process.dart';
+import 'package:maprisma_core_kit/testing.dart';
 import 'package:maprisma_ui/window.dart';
 
 void main() {
@@ -17,37 +17,34 @@ void main() {
   });
 
   test('hyprctl is asked only in a Hyprland session', () async {
-    var asked = 0;
-    Future<ProcessResult> run() async {
-      asked++;
-      return ProcessResult(0, 0, clients, '');
-    }
+    final run = FakeProcessRunner()..on(['hyprctl', '-j', 'clients'], const RunOutput(exitCode: 0, stdout: clients));
+    int asked() => run.calls.length;
 
     expect(
-      await hyprlandSizeNotUsers(environment: {'XDG_CURRENT_DESKTOP': 'KDE'}, processId: 11, clients: run),
+      await hyprlandSizeNotUsers(environment: {'XDG_CURRENT_DESKTOP': 'KDE'}, processId: 11, processRunner: run),
       isFalse,
     );
     expect(
       await hyprlandSizeNotUsers(
         environment: {'XDG_CURRENT_DESKTOP': 'COSMIC', 'HYPRLAND_INSTANCE_SIGNATURE': 'x'},
         processId: 11,
-        clients: run,
+        processRunner: run,
       ),
       isFalse,
     );
-    expect(asked, 0);
+    expect(asked(), 0);
     expect(
-      await hyprlandSizeNotUsers(environment: {'XDG_CURRENT_DESKTOP': 'Hyprland'}, processId: 11, clients: run),
+      await hyprlandSizeNotUsers(environment: {'XDG_CURRENT_DESKTOP': 'Hyprland'}, processId: 11, processRunner: run),
       isTrue,
     );
     expect(
       await hyprlandSizeNotUsers(
         environment: {'MAPRISMA_DESKTOP': 'hyprland', 'XDG_CURRENT_DESKTOP': 'KDE'},
         processId: 10,
-        clients: run,
+        processRunner: run,
       ),
       isFalse,
     );
-    expect(asked, 2);
+    expect(asked(), 2);
   });
 }

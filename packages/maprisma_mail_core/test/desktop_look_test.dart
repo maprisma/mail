@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:maprisma_core_kit/desktop.dart';
+import 'package:maprisma_core_kit/process.dart';
+import 'package:maprisma_core_kit/testing.dart';
 import 'package:test/test.dart';
 
 /// The desktop's look on COSMIC (v1 and v2 theme schemas), Plasma and Hyprland, and which
@@ -111,20 +113,23 @@ void main() {
 
     test('Hyprland and other: gsettings without the size, asked at most every 30 s', () async {
       final asked = <List<String>>[];
-      Future<String?> gsettings(List<String> args, Duration _) async {
-        asked.add(args);
-        return switch (args.last) { 'font-name' => "'Noto Sans  10'\n", 'monospace-font-name' => "'Hack, 10.5'\n", _ => null };
-      }
+      final gsettings = FakeProcessRunner()
+        ..onProgram('gsettings', (FakeProcessCall call) {
+          final args = call.argv.sublist(1);
+          asked.add(args);
+          final out = switch (args.last) { 'font-name' => "'Noto Sans  10'\n", 'monospace-font-name' => "'Hack, 10.5'\n", _ => null };
+          return out == null ? const RunOutput(exitCode: 1) : RunOutput(exitCode: 0, stdout: out);
+        });
 
       var now = DateTime(2030);
-      final gtk = GtkFonts(run: gsettings, clock: () => now);
+      final gtk = GtkFonts(processRunner: gsettings, clock: () => now);
       expect(await readDesktopFonts(desktop: DesktopId.hyprland, paths: paths(), gtk: gtk), {'ui': 'Noto Sans', 'mono': 'Hack'});
       now = now.add(const Duration(seconds: 10));
       await readDesktopFonts(desktop: DesktopId.other, paths: paths(), gtk: gtk);
       expect(asked, hasLength(2));
       expect(asked.first, ['get', 'org.gnome.desktop.interface', 'font-name']);
       // without gsettings: none
-      final emptyGtk = GtkFonts(run: (_, _) async => null, clock: () => now.add(const Duration(minutes: 1)));
+      final emptyGtk = GtkFonts(processRunner: FakeProcessRunner(), clock: () => now.add(const Duration(minutes: 1)));
       expect(await readDesktopFonts(desktop: DesktopId.other, paths: paths(), gtk: emptyGtk), isEmpty);
       expect(pangoFamily('JetBrains Mono Nerd Font 12'), 'JetBrains Mono Nerd Font');
       expect(pangoFamily('Hack'), 'Hack');

@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
+import 'package:maprisma_ui/errors.dart' show installMaprismaErrorHandlers;
 import 'package:maprisma_ui/voice.dart';
 
 import 'app.dart';
@@ -14,6 +15,7 @@ import 'window.dart';
 /// with it and ends with it; MAPRISMA_MAIL_BACKEND names another build.
 Future<void> main(List<String> args) async {
   WidgetsFlutterBinding.ensureInitialized();
+  installMaprismaErrorHandlers(appId: 'maprisma-mail');
   final paths = MailPaths.fromEnvironment();
   final settings = SettingsStore(paths.settingsFile).read();
   configureLanguage(settings['language'] as String?);

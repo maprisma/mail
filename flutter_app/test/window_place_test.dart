@@ -1,6 +1,6 @@
-import 'dart:io';
-
 import 'package:flutter_test/flutter_test.dart';
+import 'package:maprisma_core_kit/process.dart';
+import 'package:maprisma_core_kit/testing.dart';
 import 'package:maprisma_ui/window.dart';
 
 void main() {
@@ -22,18 +22,19 @@ void main() {
   });
 
   test('a moved window is saved once; shown again it is moved back; only on Hyprland, never in tests', () async {
-    final calls = <List<String>>[];
     var now = '[{"pid": 7, "floating": true, "fullscreen": 0, "at": [100, 50], "size": [560, 700]}]';
-    Future<ProcessResult> run(List<String> args) async {
-      calls.add(args);
-      final out = args.contains('clients') ? now : args.contains('monitors') ? monitors : '';
-      return ProcessResult(0, 0, out, '');
-    }
+    final run = FakeProcessRunner()
+      ..onProgram('hyprctl', (FakeProcessCall call) {
+        final args = call.argv.sublist(1);
+        final out = args.contains('clients') ? now : args.contains('monitors') ? monitors : '';
+        return RunOutput(exitCode: 0, stdout: out);
+      });
+    List<String> lastCall() => run.argvs.last.sublist(1);
 
     final saved = <(int, int)>[];
-    final keeper = WindowPlaceKeeper(saved: (300, 60), save: (x, y) async => saved.add((x, y)), environment: hypr, run: run, processId: 7);
+    final keeper = WindowPlaceKeeper(saved: (300, 60), save: (x, y) async => saved.add((x, y)), environment: hypr, processRunner: run, processId: 7);
     await keeper.restore();
-    expect(calls.last, ['eval', "hl.dispatch(hl.dsp.window.move({ x = 300, y = 60, window = 'pid:7' }))"]);
+    expect(lastCall(), ['eval', "hl.dispatch(hl.dsp.window.move({ x = 300, y = 60, window = 'pid:7' }))"]);
     await keeper.sample(); // still at 100,50 in the fake: that is where it is now
     expect(saved, [(100, 50)]);
     await keeper.sample();
