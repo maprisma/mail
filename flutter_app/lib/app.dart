@@ -1,14 +1,14 @@
 import 'dart:async';
-import 'dart:convert';
-import 'dart:io';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:flutter_localizations/flutter_localizations.dart';
+import 'package:maprisma_core_kit/process.dart' as kit show ProcessRunner;
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 import 'package:maprisma_ui/screenshot.dart';
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart';
-import 'package:maprisma_ui/window_style.dart';
+import 'package:maprisma_ui/window_style.dart' show withWindowAlpha;
 
 import 'home.dart';
 import 'services.dart';
@@ -22,7 +22,7 @@ final windowShot = GlobalKey(debugLabel: 'window');
 /// Maprisma Mail's window in the desktop's colours and corners (re-read while it runs), with
 /// the family's Esc, F12, Language, Corners and remembered size.
 class MailApp extends StatefulWidget {
-  const MailApp({super.key, required this.services, this.look = const {}, this.relook = const Duration(seconds: 5), this.screenshots, this.words = const [], this.barState, this.updater, this.startUpdater = false});
+  const MailApp({super.key, required this.services, this.look = const {}, this.relook = const Duration(seconds: 5), this.screenshots, this.words = const [], this.barState, this.updater, this.startUpdater = false, this.window, this.windowEnvironment, this.windowProcessRunner});
   final MailServices services;
 
   /// The start's words (`--compose`, `--check`, `--page settings`); a second start's come
@@ -40,23 +40,45 @@ class MailApp extends StatefulWidget {
   /// Where F12 saves its pictures (tests); null: ~/Pictures/Maprisma Mail.
   final String? screenshots;
   final Updater? updater;
+
+  /// Whether the app's own updater checks for updates (main: true; tests: false).
   final bool startUpdater;
+
+  /// The runner's window channel (tests: a FakeWindowChannel); null: [appWindow].
+  final WindowChannelApi? window;
+
+  /// The desktop the window's size and place follow (Maprisma Tiling's kwinrc, Hyprland) and
+  /// how hyprctl runs; null: this process's environment and the real hyprctl (tests: a
+  /// private home and a fake).
+  final Map<String, String>? windowEnvironment;
+  final kit.ProcessRunner? windowProcessRunner;
   @override
   State<MailApp> createState() => MailAppState();
 }
 
-class MailAppState extends State<MailApp> with WidgetsBindingObserver {
+class MailAppState extends State<MailApp> {
+  late final WindowChannelApi window = widget.window ?? appWindow;
   late Map<String, dynamic> settings = widget.services.settings.read();
-  late Map<String, dynamic> look = widget.look;
   late final MailListenable listenable = MailListenable(widget.services.mail);
   final _navigator = GlobalKey<NavigatorState>();
   final _messenger = GlobalKey<ScaffoldMessengerState>();
   final home = GlobalKey<MailHomeState>();
-  Timer? _relook, _lookCooling;
-  /// Maprisma Settings › App windows: see-through windows for all Maprisma apps (window_style.dart).
-  WindowStyleWatcher? _windowStyle;
-  late final Updater _updater;
-  late final bool _ownsUpdater;
+  late final UpdaterStarter _updates;
+  late final AppWindowEvents _events;
+
+  /// The desktop's look (colours, fonts, corners), read again while the app runs, and
+  /// Maprisma Settings › App windows (see-through windows for all Maprisma apps).
+  late final _looks = LookRefresher(
+    read: widget.services.readLook,
+    initial: widget.look,
+    every: widget.relook,
+    onChanged: (_) {
+      if (!mounted) return;
+      setState(() {});
+      _titlebar();
+    },
+  );
+  Map<String, dynamic> get look => _looks.look;
   String _title = '';
   bool _busy = false;
   /// What the runner was told about Settings › Keep checking … (null: nothing yet).
@@ -81,74 +103,93 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
   /// Esc that nothing took (rule 5a): leave a field, then Back (help, composer, settings,
   /// reader), then hide the window as `--toggle` does.
   late final esc = EscFallback(
-    onClose: () => unawaited(AppWindow.hide()),
+    onClose: () => unawaited(window.hide()),
     sidePage: () => home.currentState?.hasSidePage ?? false,
     onBack: () => home.currentState?.back(),
   );
 
-  late final _windowSize = WindowSizeKeeper(
-    saved: parseWindowSize(settings['window_size']),
-    geometry: AppWindow.geometry,
-    save: (w, h) async => widget.services.settings.set('window_size', [w, h]),
-    // Maprisma Tiling on KDE sizes the window without GTK knowing (window_size.dart)
-    tiled: () => tiledByMaprismaTiling('com.maprisma.Mail'),
+  /// The window's size (rule 5a) in settings.json's window_size; Maprisma Tiling on KDE sizes
+  /// the window without GTK knowing.
+  late final _windowSize = WindowSizeController(
+    window: window,
+    read: (key) => settings[key],
+    write: widget.services.settings.set,
+    tilingAppId: 'com.maprisma.Mail',
+    environment: widget.windowEnvironment,
+    processRunner: widget.windowProcessRunner,
   );
 
-  /// Hyprland: the window's place, kept and put back each time it shows (window_size.dart).
-  late final _windowPlace = WindowPlaceKeeper(
-    saved: parseWindowPosition(settings['window_position']),
-    save: (x, y) async => widget.services.settings.set('window_position', [x, y]),
+  /// Hyprland: the window's place (window_position), kept and put back each time it shows.
+  late final _windowPlace = WindowPlaceController(
+    read: (key) => settings[key],
+    write: widget.services.settings.set,
+    environment: widget.windowEnvironment,
+    processRunner: widget.windowProcessRunner,
+  );
+
+  /// The title bar follows the palette (dark or light).
+  late final _titlebarSync = TitlebarSync(
+    window: window,
+    theme: (platform) => appTheme(platform, look['colors'] as Map? ?? {}, 12, fonts: look['fonts'] as Map?, skin: settings[skinKey] as String?),
   );
 
   @override
   void initState() {
     super.initState();
     configureLanguage(settings['language'] as String?);
-    _ownsUpdater = widget.updater == null;
-    _updater = widget.updater ??
-        Updater(
-          UpdateApp(
-            id: 'mail',
-            repo: 'maprisma/mail',
-            assetPrefix: 'Maprisma-Mail',
-            version: '0.10.10',
-          ),
-          language: currentLanguage,
-        );
-    if (widget.startUpdater && !Platform.environment.containsKey('FLUTTER_TEST')) {
-      unawaited(_updater.start());
-    }
-    WidgetsBinding.instance.addObserver(this);
+    _updates = UpdaterStarter(
+      given: widget.updater,
+      create: () => Updater(
+        UpdateApp(
+          id: 'mail',
+          repo: 'maprisma/mail',
+          assetPrefix: 'Maprisma-Mail',
+          version: '0.10.10',
+        ),
+        language: currentLanguage,
+      ),
+      startUpdater: widget.startUpdater,
+    )..start();
     esc.attach();
     _pendingWords = List.of(widget.words);
-    AppWindow.listen(onOpen: openWords, onCheck: () => openWords(const ['--check']), onQuitRequest: () async {
-      await _windowSize.flush();
-      // Up to 25 s: a backend that is restarting takes calls only once it is back (≤ 20 s).
-      await widget.services.mail.flushPending().timeout(const Duration(seconds: 25), onTimeout: () {});
-    }, onCloseRequest: () async {
-      // a resize right before closing is saved first (the process may end)
-      await _windowSize.flush();
-      final h = home.currentState;
-      if (h == null) {
-        await AppWindow.close();
-      } else {
-        await h.windowCloseRequested();
-      }
-    });
+    _events = AppWindowEvents(
+      window,
+      // The app is about to end (Quit, Ctrl+Q, the close button without Keep checking): the
+      // actions waiting for Undo go to the server first; the kit then always sends quit-now.
+      onQuitRequest: () async {
+        await _windowSize.flush();
+        // Up to 25 s: a backend that is restarting takes calls only once it is back (≤ 20 s).
+        await widget.services.mail.flushPending().timeout(const Duration(seconds: 25), onTimeout: () {});
+      },
+      onCloseRequest: () async {
+        // a resize right before closing is saved first (the process may end)
+        await _windowSize.flush();
+        final h = home.currentState;
+        if (h == null) {
+          await window.close();
+        } else {
+          await h.windowCloseRequested();
+        }
+      },
+      // `maprisma-mail --check` while the window runs (the bar icon's menu): shown or not.
+      onOther: (call) {
+        if (call.method != 'check') throw MissingPluginException('No handler for ${call.method}');
+        openWords(const ['--check']);
+        return null;
+      },
+    );
+    _events.open.listen(openWords);
     _shots.attach();
     _windowPlace.start();
+    _windowSize.start();
     listenable.addListener(_mailChanged);
-    if (widget.relook case final every?) {
-      _relook = Timer.periodic(every, (_) => _reloadLook());
-      _windowStyle = WindowStyleWatcher();
-    }
+    _looks.start();
     _titlebar();
     _mailChanged();
   }
 
   @override
   void dispose() {
-    WidgetsBinding.instance.removeObserver(this);
     esc.detach();
     _shots.detach();
     listenable.removeListener(_mailChanged);
@@ -156,12 +197,9 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     widget.barState?.clear();
     _windowSize.dispose();
     _windowPlace.dispose();
-    _relook?.cancel();
-    _windowStyle?.dispose();
-    if (_ownsUpdater) {
-      _updater.dispose();
-    }
-    _lookCooling?.cancel();
+    _looks.dispose();
+    _updates.dispose();
+    _events.dispose();
     super.dispose();
   }
 
@@ -172,22 +210,22 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     final title = count > 0 ? '${tr('Maprisma Mail')} ($count)' : tr('Maprisma Mail');
     if (title != _title) {
       _title = title;
-      unawaited(AppWindow.title(title));
+      unawaited(window.title(title));
     }
     if (mail.sending != _busy) {
       _busy = mail.sending;
-      unawaited(AppWindow.busy(_busy));
+      unawaited(window.busy(_busy));
     }
     final keep = settings['keep_running'] != false;
     if (keep != _keep) {
       _keep = keep;
-      unawaited(AppWindow.keep(keep));
+      unawaited(window.keep(keep));
     }
     // The bar icon: unread count and whether every account checks fine (written when it changed).
     if (mail.started) widget.barState?.write(unread: count, accounts: mail.accounts.length, accountsOk: mail.accountsOk);
     if (mail.started && !_toldReady) {
       _toldReady = true;
-      unawaited(AppWindow.ready());
+      unawaited(window.ready());
     }
     if (mail.started && _pendingWords.isNotEmpty) {
       final words = _pendingWords;
@@ -196,37 +234,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     }
   }
 
-  @override
-  void didChangeMetrics() => _windowSize.resized();
-
-  @override
-  void didChangePlatformBrightness() => _reloadLook();
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    _windowPlace.lifecycle(AppLifecycleStateName.values.byName(state.name));
-    if (state == AppLifecycleState.resumed && _lookCooling?.isActive != true) _reloadLook();
-  }
-
-  Future<void> _reloadLook() async {
-    _lookCooling?.cancel();
-    _lookCooling = Timer(const Duration(seconds: 2), () {});
-    try {
-      final fresh = await widget.services.readLook();
-      if (!mounted || jsonEncode(fresh) == jsonEncode(look)) return;
-      setState(() => look = fresh);
-      _titlebar();
-    } on Object {
-      // the old look stays
-    }
-  }
-
-  void _titlebar() {
-    final platform = WidgetsBinding.instance.platformDispatcher.platformBrightness;
-    AppWindow.titlebar(
-      appTheme(platform, look['colors'] as Map? ?? {}, 12, fonts: look['fonts'] as Map?, skin: settings[skinKey] as String?).brightness == Brightness.dark,
-    );
-  }
+  void _titlebar() => unawaited(_titlebarSync.sync());
 
   /// Settings › Language, Corners, App skin, F12 and the rest: saved, then shown at once.
   void setSetting(String key, Object? value) {
@@ -268,7 +276,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final radius = cornerRadius(settings['corners'] as String? ?? 'desktop', look['rounding'] as int?);
-    final style = _windowStyle;
+    final style = _looks.windowStyle;
     if (style == null) return _app(context, radius, 1);
     return ValueListenableBuilder<double>(valueListenable: style, builder: (context, alpha, _) => _app(context, radius, alpha));
   }
@@ -301,7 +309,8 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
         settings: settings,
         onSetting: setSetting,
         openUrl: widget.services.openUrl,
-        updater: _updater,
+        updater: _updates.updater,
+        window: window,
       ),
     );
   }

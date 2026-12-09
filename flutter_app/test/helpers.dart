@@ -8,6 +8,9 @@ import 'package:maprisma_mail/services.dart';
 import 'package:maprisma_mail/setup_page.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 import 'package:maprisma_mail_core/testing.dart';
+import 'package:maprisma_core_kit/process.dart' as kit show ProcessRunner;
+import 'package:maprisma_core_kit/testing.dart' show FakeProcessRunner;
+import 'package:maprisma_ui/window.dart' show WindowChannelApi;
 
 /// A window on the in-memory backend, with its settings in a temporary file.
 final class TestWindow {
@@ -34,7 +37,7 @@ const lightLook = {
   'is_dark': false,
 };
 
-Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Map<String, dynamic> look = darkLook, Size size = const Size(1280, 800), Map<String, Object?> settings = const {}, bool start = true, MailAi Function(Directory dir, SettingsStore store)? ai, void Function(String url)? openUrl, OAuthClientStore? clients, Future<void> Function(Duration)? signInPause, List<String> words = const [], BarStateFile? barState, Future<void> Function(String path)? openExternal}) async {
+Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Map<String, dynamic> look = darkLook, Size size = const Size(1280, 800), Map<String, Object?> settings = const {}, bool start = true, MailAi Function(Directory dir, SettingsStore store)? ai, void Function(String url)? openUrl, OAuthClientStore? clients, Future<void> Function(Duration)? signInPause, List<String> words = const [], BarStateFile? barState, Future<void> Function(String path)? openExternal, WindowChannelApi? window, Map<String, String>? windowEnvironment, kit.ProcessRunner? windowProcessRunner, Future<Map<String, dynamic>> Function()? readLook}) async {
   configureLanguage('en');
   // Never the network: the lookup by address finds nothing unless a test says otherwise.
   SetupPageState.lookup = (_) async => null;
@@ -64,12 +67,26 @@ Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Ma
     // Links never reach a real browser in tests.
     openUrl: openUrl ?? (_) {},
     settings: store,
-    readLook: () async => look,
+    readLook: readLook ?? () async => look,
     ai: ai?.call(dir, store),
     stateHome: '${dir.path}/state-home',
   );
   final w = TestWindow(fake, services, dir);
-  await tester.pumpWidget(MailApp(key: UniqueKey(), services: services, look: look, relook: null, screenshots: '${dir.path}/shots', words: words, barState: barState));
+  // never the real desktop: a private COSMIC home (no Maprisma Tiling, no Hyprland) and no hyprctl
+  await tester.pumpWidget(
+    MailApp(
+      key: UniqueKey(),
+      services: services,
+      look: look,
+      relook: null,
+      screenshots: '${dir.path}/shots',
+      words: words,
+      barState: barState,
+      window: window,
+      windowEnvironment: windowEnvironment ?? privateDesktop(dir, 'COSMIC'),
+      windowProcessRunner: windowProcessRunner ?? FakeProcessRunner(),
+    ),
+  );
   if (start) {
     await tester.runAsync(() => mail.start());
     await tester.pumpAndSettle();
@@ -95,4 +112,23 @@ Future<void> key(WidgetTester tester, LogicalKeyboardKey key, {bool shift = fals
   if (ctrl) await tester.sendKeyUpEvent(LogicalKeyboardKey.controlLeft);
   if (shift) await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
   await settle(tester);
+}
+
+/// A private desktop environment under [dir] (never the real config): [desktop] as
+/// XDG_CURRENT_DESKTOP, its own XDG folders, optionally a kwinrc; FLUTTER_TEST unless [live]
+/// (then a Hyprland place keeper is active).
+Map<String, String> privateDesktop(Directory dir, String desktop, {String? kwinrc, bool live = false}) {
+  final home = '${dir.path}/desktop-$desktop';
+  final env = {
+    'HOME': home,
+    'XDG_CONFIG_HOME': '$home/.config',
+    'XDG_DATA_HOME': '$home/.local/share',
+    'XDG_STATE_HOME': '$home/.local/state',
+    'XDG_CURRENT_DESKTOP': desktop,
+    if (!live) 'FLUTTER_TEST': 'true',
+  };
+  Directory(env['XDG_CONFIG_HOME']!).createSync(recursive: true);
+  Directory(env['XDG_DATA_HOME']!).createSync(recursive: true);
+  if (kwinrc != null) File('${env['XDG_CONFIG_HOME']}/kwinrc').writeAsStringSync(kwinrc);
+  return env;
 }

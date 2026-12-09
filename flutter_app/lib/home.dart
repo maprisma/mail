@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 import 'package:maprisma_ui/update.dart';
+import 'package:maprisma_ui/window.dart' show WindowChannelApi;
 
 import 'ai_widgets.dart';
 import 'app_look.dart';
@@ -29,8 +30,11 @@ LayoutMode layoutFor(double width) => width >= 1100 ? LayoutMode.wide : (width >
 enum SidePage { none, setup, settings }
 
 class MailHome extends StatefulWidget {
-  const MailHome({super.key, required this.services, required this.listenable, required this.settings, required this.onSetting, this.openUrl, this.updater});
+  const MailHome({super.key, required this.services, required this.listenable, required this.settings, required this.onSetting, this.openUrl, this.updater, this.window});
   final MailServices services;
+
+  /// The runner's window channel (tests: a FakeWindowChannel); null: [appWindow].
+  final WindowChannelApi? window;
   final MailListenable listenable;
   final Map<String, dynamic> settings;
   final void Function(String key, Object? value) onSetting;
@@ -43,6 +47,8 @@ class MailHome extends StatefulWidget {
 }
 
 class MailHomeState extends State<MailHome> {
+  WindowChannelApi get _window => widget.window ?? appWindow;
+
   MailController get mail => widget.services.mail;
   SidePage page = SidePage.none;
   /// The message being written (outside the composer widget, so Settings or a rebuild never
@@ -211,7 +217,7 @@ class MailHomeState extends State<MailHome> {
       if (next != null) page = SidePage.none;
     });
     // The window's close button asks Dart first while a message is open.
-    unawaited(AppWindow.guard(next != null));
+    unawaited(_window.guard(next != null));
     if (old != null && !identical(old, next)) WidgetsBinding.instance.addPostFrameCallback((_) => old.dispose());
   }
 
@@ -259,7 +265,7 @@ class MailHomeState extends State<MailHome> {
         }
         if (mounted && identical(session, s)) closeComposer();
       }
-      await AppWindow.close();
+      await _window.close();
     } finally {
       _closing = false;
     }
@@ -487,7 +493,7 @@ class MailHomeState extends State<MailHome> {
     }
     if (ctrl && !alt && key == LogicalKeyboardKey.keyQ) {
       // A message being written: Esc/Send first (the runner refuses Quit while it is open).
-      if (session == null) unawaited(AppWindow.quit());
+      if (session == null) unawaited(_window.quit());
       return true;
     }
     if (page != SidePage.none || session != null || mail.account == null) return false;
