@@ -9,6 +9,7 @@ import 'package:maprisma_ui/window.dart' show WindowChannelApi;
 
 import 'ai_widgets.dart';
 import 'app_look.dart';
+import 'ask_sheet.dart';
 import 'composer.dart';
 import 'help.dart';
 import 'labels.dart';
@@ -69,6 +70,17 @@ class MailHomeState extends State<MailHome> {
 
   /// The summary the user asked for in the open conversation (Shift+S), if any.
   SummaryRequest? summary;
+  bool askOpen = false;
+  List<String> askFolders = const [];
+  SearchFilters? aiSearchFilters;
+  List<String> aiSearchUnsupported = const [];
+  String aiSearchHelper = '';
+  String aiSearchDest = '';
+  String aiSearchError = '';
+  bool aiSearchSettingsLink = false;
+  bool aiSearchRunning = false;
+  int _aiSearchGen = 0;
+  String _lastAccount = '';
   NotifierListenable? _ai;
   String _lastThread = '';
   String _lastCacheKey = '';
@@ -106,10 +118,16 @@ class MailHomeState extends State<MailHome> {
     final thread = mail.reader == null ? '' : mail.threadKey();
     final loading = mail.reader?.loading ?? false;
     final cacheKey = thread.isEmpty || loading ? '' : '$thread|${mail.threadIds().last}';
+    if (mail.activeId != _lastAccount) {
+      _lastAccount = mail.activeId;
+      askFolders = const [];
+      _clearAiSearch(keepQuery: true);
+    }
     if (thread != _lastThread) {
       _lastThread = thread;
       ai?.threadChanged(thread.isEmpty ? null : thread);
       summary = null;
+      if (thread.isEmpty && session == null) askOpen = false;
     }
     if (cacheKey != _lastCacheKey) {
       _lastCacheKey = cacheKey;
@@ -146,7 +164,7 @@ class MailHomeState extends State<MailHome> {
 
   // --- Esc / Back --------------------------------------------------------------------------
   /// Something above the list is open: Esc goes back to it first.
-  bool get hasSidePage => (setupPage.currentState?.signingIn ?? false) || page != SidePage.none || session != null || mail.reader != null || mail.query.isNotEmpty || mail.checked.isNotEmpty;
+  bool get hasSidePage => (setupPage.currentState?.signingIn ?? false) || page != SidePage.none || askOpen || session != null || mail.reader != null || mail.query.isNotEmpty || aiSearchFilters != null || mail.checked.isNotEmpty;
 
   void back() {
     if (setupPage.currentState?.cancelSignIn() ?? false) return;
@@ -154,6 +172,12 @@ class MailHomeState extends State<MailHome> {
       // Settings or setup over a message being written: back to it.
       if (page == SidePage.setup && mail.accounts.isEmpty) return;
       setState(() => page = SidePage.none);
+    } else if (page != SidePage.none) {
+      if (page == SidePage.setup && mail.accounts.isEmpty) return;
+      setState(() => page = SidePage.none);
+    } else if (askOpen) {
+      if (ai?.running?.kind == AiKind.ask) ai?.cancel();
+      setState(() => askOpen = false);
     } else if (session != null) {
       final state = composer.currentState;
       if (state == null) {
@@ -161,15 +185,13 @@ class MailHomeState extends State<MailHome> {
       } else {
         unawaited(state.close());
       }
-    } else if (page != SidePage.none) {
-      if (page == SidePage.setup && mail.accounts.isEmpty) return;
-      setState(() => page = SidePage.none);
     } else if (mail.reader != null) {
       mail.closeReader();
     } else if (mail.checked.isNotEmpty) {
       mail.checked.clear();
       mail.notify();
-    } else if (mail.query.isNotEmpty) {
+    } else if (mail.query.isNotEmpty || aiSearchFilters != null || aiSearchError.isNotEmpty) {
+      _clearAiSearch();
       search.clear();
       unawaited(mail.search(''));
     }
@@ -214,6 +236,7 @@ class MailHomeState extends State<MailHome> {
     setState(() {
       session = next;
       composer = GlobalKey<ComposerState>();
+      askOpen = false;
       if (next != null) page = SidePage.none;
     });
     // The window's close button asks Dart first while a message is open.
@@ -363,6 +386,7 @@ class MailHomeState extends State<MailHome> {
       if (single != null && ai != null) ...[
         line,
         item('summary', Icons.auto_awesome_outlined, tr('Summarise with AI'), 'Shift+S', () => unawaited(openThen(() => summarize()))),
+        item('ask-ai', Icons.auto_awesome, tr('Ask AI'), 'Ctrl+J', () => unawaited(openThen(() async => openAsk()))),
       ],
       if (single == null || mail.checked.isNotEmpty) ...[
         line,
@@ -427,6 +451,216 @@ class MailHomeState extends State<MailHome> {
       req.running = false;
       if (mounted && identical(summary, req)) setState(() {});
     }
+  }
+
+  /// Ctrl+J: toggles the docked Ask AI sheet for the open thread or open draft.
+  void toggleAsk() {
+    if (ai == null || mail.account == null) return;
+    if (session == null && (mail.reader == null || mail.reader!.loading)) return;
+    if (askOpen) {
+      if (ai?.running?.kind == AiKind.ask) ai?.cancel();
+      setState(() => askOpen = false);
+      return;
+    }
+    openAsk();
+  }
+
+  void openAsk() {
+    if (ai == null || mail.account == null) return;
+    if (session == null && (mail.reader == null || mail.reader!.loading)) return;
+    setState(() => askOpen = true);
+    if (session == null && mail.canMove) {
+      final view = mail.view;
+      unawaited(mail.moveTargets().then((folders) {
+        if (mounted && mail.view == view) setState(() => askFolders = folders);
+      }, onError: (_) {}));
+    }
+  }
+
+  Future<void> _executeAskAction(AskAction action) async {
+    final service = ai;
+    final account = mail.account;
+    if (service == null || account == null) return;
+    final isDraft = session != null;
+    final threadKey = isDraft ? 'draft:${session!.draft.localId}' : mail.threadKey();
+    final ids = isDraft ? mail.threadIdsFor(session!.draft) : mail.threadIds();
+    final latestId = ids.isEmpty ? (isDraft ? session!.draft.localId : (mail.reader?.id ?? '')) : ids.last;
+    final proposal = service.validateProposal(
+      action.proposalId,
+      accountId: account.id,
+      threadKey: threadKey,
+      latestId: latestId,
+      stateHome: widget.services.stateHome,
+      currentDraftText: isDraft ? session!.body.text : null,
+    );
+    final targets = proposal.targetIds.isNotEmpty ? proposal.targetIds : (mail.reader?.id != null ? [mail.reader!.id] : const <String>[]);
+    try {
+      switch (proposal.kind) {
+        case AskActionKind.draft:
+          if (isDraft) {
+            if (proposal.draftBody.isNotEmpty) {
+              session!.body.text = proposal.draftBody;
+              session!.edited = true;
+              session!.changed();
+            }
+          } else {
+            final d = await mail.replyDraft(DraftKind.reply);
+            if (d == null || !mounted) {
+              service.finishProposal(proposal, stateHome: widget.services.stateHome, result: 'failed');
+              throw AiUnavailable(tr('This action is not supported here.'));
+            }
+            final body = proposal.draftBody.isNotEmpty
+                ? (d.body.isEmpty ? proposal.draftBody : '${proposal.draftBody}\n\n${d.body}')
+                : d.body;
+            final next = Draft(
+              accountId: d.accountId,
+              to: d.to,
+              cc: d.cc,
+              bcc: d.bcc,
+              subject: d.subject,
+              body: body,
+              inReplyTo: d.inReplyTo,
+              references: d.references,
+              threadId: d.threadId,
+              kind: d.kind,
+              localId: d.localId,
+              attachments: d.attachments,
+            );
+            setState(() => askOpen = false);
+            await compose(next, proposal.draftBody.isNotEmpty);
+          }
+        case AskActionKind.archive:
+          if (!mail.canDo(MailOperation.archive) || targets.isEmpty) {
+            service.finishProposal(proposal, stateHome: widget.services.stateHome, result: 'unsupported');
+            throw AiUnavailable(tr('This action is not supported here.'));
+          }
+          await mail.act(MailOperation.archive, ids: targets);
+        case AskActionKind.markUnread:
+          if (!mail.canDo(MailOperation.unread) || targets.isEmpty) {
+            service.finishProposal(proposal, stateHome: widget.services.stateHome, result: 'unsupported');
+            throw AiUnavailable(tr('This action is not supported here.'));
+          }
+          await mail.act(MailOperation.unread, ids: targets);
+        case AskActionKind.markRead:
+          if (!mail.canDo(MailOperation.read) || targets.isEmpty) {
+            service.finishProposal(proposal, stateHome: widget.services.stateHome, result: 'unsupported');
+            throw AiUnavailable(tr('This action is not supported here.'));
+          }
+          await mail.act(MailOperation.read, ids: targets);
+        case AskActionKind.star:
+          if (!mail.canDo(MailOperation.star) || targets.isEmpty) {
+            service.finishProposal(proposal, stateHome: widget.services.stateHome, result: 'unsupported');
+            throw AiUnavailable(tr('This action is not supported here.'));
+          }
+          await mail.act(MailOperation.star, ids: targets);
+        case AskActionKind.unstar:
+          if (!mail.canDo(MailOperation.star) || targets.isEmpty) {
+            service.finishProposal(proposal, stateHome: widget.services.stateHome, result: 'unsupported');
+            throw AiUnavailable(tr('This action is not supported here.'));
+          }
+          await mail.act(MailOperation.unstar, ids: targets);
+        case AskActionKind.move:
+          if (!mail.canMove || proposal.folder.isEmpty || targets.isEmpty) {
+            service.finishProposal(proposal, stateHome: widget.services.stateHome, result: 'unsupported');
+            throw AiUnavailable(tr('This action is not supported here.'));
+          }
+          await mail.moveTo(proposal.folder, ids: targets);
+        case AskActionKind.trash:
+          if (!mail.canDo(MailOperation.trash) || targets.isEmpty) {
+            service.finishProposal(proposal, stateHome: widget.services.stateHome, result: 'unsupported');
+            throw AiUnavailable(tr('This action is not supported here.'));
+          }
+          await mail.act(MailOperation.trash, ids: targets);
+      }
+      service.finishProposal(proposal, stateHome: widget.services.stateHome, result: 'ok');
+    } on AiUnavailable {
+      rethrow;
+    } on Object {
+      service.finishProposal(proposal, stateHome: widget.services.stateHome, result: 'failed');
+      rethrow;
+    }
+  }
+
+  Future<void> _draftFromSummaryPoint(SummaryPoint pt) async {
+    final service = ai;
+    if (service == null || !MailRules.read(service.sharedSettingsFile).allows('mail.draft')) return;
+    final d = await mail.replyDraft(DraftKind.reply);
+    if (d == null || !mounted) return;
+    await compose(d);
+    if (!mounted || session == null) return;
+    appendMailAiLog(widget.services.stateHome, op: newProposalId(), action: 'mail.draft', target: 'summary_action', result: 'ok');
+    session!.ai.barOpen = true;
+    session!.ai.input.text = pt.text;
+    session!.changed();
+  }
+
+  void _clearAiSearch({bool keepQuery = false}) {
+    _aiSearchGen++;
+    if (aiSearchRunning && ai?.running?.kind == AiKind.search) ai?.cancel();
+    aiSearchFilters = null;
+    aiSearchUnsupported = const [];
+    aiSearchHelper = '';
+    aiSearchDest = '';
+    aiSearchError = '';
+    aiSearchSettingsLink = false;
+    aiSearchRunning = false;
+    if (!keepQuery && mounted) setState(() {});
+  }
+
+  Future<void> _runAiSearch(String rawQuestion) async {
+    final service = ai;
+    final account = mail.account;
+    final q = rawQuestion.trim().replaceFirst(RegExp(r'^\?\s*'), '');
+    if (service == null || account == null || q.isEmpty || aiSearchRunning) return;
+    final gen = ++_aiSearchGen;
+    final next = await service.nextHelper(account.id);
+    if (!mounted || gen != _aiSearchGen || mail.activeId != account.id) return;
+    setState(() {
+      aiSearchRunning = true;
+      aiSearchHelper = next?.name ?? '';
+      aiSearchDest = next?.destination ?? '';
+      aiSearchError = '';
+      aiSearchSettingsLink = false;
+    });
+    try {
+      final res = await withApproval(
+        context,
+        service,
+        () => service.translateSearch(accountId: account.id, question: q),
+      );
+      if (!mounted || gen != _aiSearchGen || mail.activeId != account.id) return;
+      aiSearchHelper = res.helperName;
+      aiSearchDest = res.destination;
+      aiSearchRunning = false;
+      await _applySearchFilters(res.filters);
+    } on Object catch (e) {
+      if (!mounted || gen != _aiSearchGen || mail.activeId != account.id) return;
+      final why = aiErrorText(e);
+      setState(() {
+        aiSearchRunning = false;
+        aiSearchError = why.text.isEmpty ? tr('Cancelled.') : why.text;
+        aiSearchSettingsLink = why.settings;
+      });
+    }
+  }
+
+  Future<void> _applySearchFilters(SearchFilters filters) async {
+    final account = mail.account;
+    if (account == null) return;
+    if (filters.isEmpty) {
+      _clearAiSearch();
+      search.clear();
+      await mail.search('');
+      return;
+    }
+    final compiled = compileSearchQuery(filters, account.provider);
+    setState(() {
+      aiSearchFilters = filters;
+      aiSearchUnsupported = compiled.unsupported;
+      aiSearchError = '';
+    });
+    search.text = compiled.query;
+    await mail.search(compiled.query);
   }
 
   void openSettings() => setState(() {
@@ -494,6 +728,10 @@ class MailHomeState extends State<MailHome> {
     if (ctrl && !alt && key == LogicalKeyboardKey.keyQ) {
       // A message being written: Esc/Send first (the runner refuses Quit while it is open).
       if (session == null) unawaited(_window.quit());
+      return true;
+    }
+    if (ctrl && !alt && !shift && key == LogicalKeyboardKey.keyJ && page == SidePage.none && mail.account != null) {
+      toggleAsk();
       return true;
     }
     if (page != SidePage.none || session != null || mail.account == null) return false;
@@ -680,6 +918,23 @@ class MailHomeState extends State<MailHome> {
           children: [
             _header(layout),
             Divider(height: 1, color: scheme.outlineVariant),
+            if (aiSearchRunning || aiSearchFilters != null || aiSearchError.isNotEmpty)
+              SearchFilterBar(
+                filters: aiSearchFilters,
+                unsupported: aiSearchUnsupported,
+                helperName: aiSearchHelper,
+                destination: aiSearchDest,
+                running: aiSearchRunning,
+                error: aiSearchError,
+                settingsLink: aiSearchSettingsLink,
+                onCancel: () => ai?.cancel(),
+                onChanged: (f) => unawaited(_applySearchFilters(f)),
+                onClear: () {
+                  _clearAiSearch();
+                  search.clear();
+                  unawaited(mail.search(''));
+                },
+              ),
             Expanded(child: body),
             Divider(height: 1, color: scheme.outlineVariant),
             _statusBar(layout),
@@ -690,14 +945,42 @@ class MailHomeState extends State<MailHome> {
   }
 
   void _mailbox(String key) {
+    _clearAiSearch(keepQuery: true);
     search.clear();
     unawaited(mail.selectMailbox(key));
+  }
+
+  Widget? _askSheet({required AskScope scope, String Function()? draftText}) {
+    final service = ai;
+    final account = mail.account;
+    if (!askOpen || service == null || account == null) return null;
+    final isDraft = scope == AskScope.draft;
+    final ids = isDraft && session != null ? mail.threadIdsFor(session!.draft) : mail.threadIds();
+    final threadKey = isDraft && session != null ? 'draft:${session!.draft.localId}' : mail.threadKey();
+    final latestId = ids.isEmpty ? (isDraft && session != null ? session!.draft.localId : (mail.reader?.id ?? '')) : ids.last;
+    return AskAiSheet(
+      key: ValueKey('ask-sheet-$threadKey-${scope.name}'),
+      ai: service,
+      scope: scope,
+      accountId: account.id,
+      threadKey: threadKey,
+      latestId: latestId,
+      ids: ids,
+      ownAddress: account.email,
+      openView: mail.viewFor,
+      draftText: draftText,
+      knownFolders: isDraft ? const [] : askFolders,
+      onClose: () => setState(() => askOpen = false),
+      onCite: (id) => unawaited(mail.open(id, true)),
+      onAction: _executeAskAction,
+    );
   }
 
   Widget _content(LayoutMode layout) {
     final d = session;
     if (d != null) {
-      return Composer(
+      final sheet = _askSheet(scope: AskScope.draft, draftText: () => d.body.text);
+      final comp = Composer(
         key: composer,
         mail: mail,
         session: d,
@@ -708,6 +991,7 @@ class MailHomeState extends State<MailHome> {
         defaultTone: tonePresetFrom(widget.settings['ai_tone']),
         stateHome: widget.services.stateHome,
       );
+      return sheet == null ? comp : Column(children: [Expanded(child: comp), sheet]);
     }
     final r = mail.reader;
     if (r != null) {
@@ -721,7 +1005,9 @@ class MailHomeState extends State<MailHome> {
         onReply: (k) => unawaited(reply(k)),
         onBack: mail.closeReader,
         onSummarize: ai == null ? null : () => unawaited(summarize()),
+        onAsk: ai == null ? null : toggleAsk,
         aiPanel: _summaryCard(),
+        askSheet: _askSheet(scope: AskScope.thread),
         scroll: readerScroll,
         showBack: layout == LayoutMode.compact,
       );
@@ -750,6 +1036,8 @@ class MailHomeState extends State<MailHome> {
       onRetry: () => unawaited(summarize(refresh: true)),
       onClose: () => setState(() => summary = null),
       onCite: (id) => unawaited(mail.open(id, true)),
+      onDraftAction: (pt) => unawaited(_draftFromSummaryPoint(pt)),
+      draftAllowed: ai?.rules.allows('mail.draft') ?? false,
     );
   }
 
@@ -795,20 +1083,42 @@ class MailHomeState extends State<MailHome> {
           prefixIcon: const Icon(Icons.search, size: 18),
           hintText: tr('Search mail  /'),
           contentPadding: const EdgeInsets.symmetric(vertical: AppSpace.sm),
-          suffixIcon: mail.query.isEmpty
-              ? null
-              : IconButton(
+          suffixIcon: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (ai != null)
+                IconButton(
+                  key: const ValueKey('search-ai'),
+                  tooltip: tr('Search in your own words'),
+                  icon: Icon(Icons.auto_awesome_outlined, size: 16, color: aiSearchFilters != null ? scheme.primary : null),
+                  onPressed: aiSearchRunning
+                      ? null
+                      : () {
+                          searchFocus.unfocus();
+                          unawaited(_runAiSearch(search.text));
+                        },
+                ),
+              if (mail.query.isNotEmpty || aiSearchFilters != null)
+                IconButton(
                   tooltip: tr('Clear the search'),
                   icon: const Icon(Icons.close, size: 16),
                   onPressed: () {
+                    _clearAiSearch();
                     search.clear();
                     unawaited(mail.search(''));
                   },
                 ),
+            ],
+          ),
         ),
         onSubmitted: (q) {
-          unawaited(mail.search(q));
           searchFocus.unfocus();
+          if (ai != null && q.trim().startsWith('?')) {
+            unawaited(_runAiSearch(q));
+          } else {
+            _clearAiSearch();
+            unawaited(mail.search(q));
+          }
         },
       ),
     );
@@ -862,9 +1172,9 @@ class MailHomeState extends State<MailHome> {
       if (queued > 0) trf('{0} waiting to be sent', [queued]),
     ].join('  ·  ');
     final hints = session != null
-        ? [('Ctrl+Enter', tr('send')), if (ai != null) ('Ctrl+/', tr('AI')), ('Esc', tr('close'))]
+        ? [('Ctrl+Enter', tr('send')), if (ai != null) ('Ctrl+/', tr('AI')), if (ai != null) ('Ctrl+J', tr('Ask AI')), ('Esc', tr('close'))]
         : mail.reader != null
-            ? [('j/k', tr('next')), ('u', tr('list')), ('r', tr('reply')), if (ai != null) ('Shift+S', tr('summary')), ('e', tr('archive')), ('d', tr('trash')), ('?', tr('keys'))]
+            ? [('j/k', tr('next')), ('u', tr('list')), ('r', tr('reply')), if (ai != null) ('Shift+S', tr('summary')), if (ai != null) ('Ctrl+J', tr('Ask AI')), ('e', tr('archive')), ('d', tr('trash')), ('?', tr('keys'))]
             : [('j/k', tr('move')), ('o', tr('open')), ('e', tr('archive')), ('d', tr('trash')), ('x', tr('select')), ('c', tr('compose')), ('?', tr('keys'))];
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: AppSpace.lg, vertical: AppSpace.xs),

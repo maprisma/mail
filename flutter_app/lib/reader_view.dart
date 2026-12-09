@@ -24,14 +24,22 @@ class ReaderView extends StatelessWidget {
     this.scroll,
     this.showBack = false,
     this.onSummarize,
+    this.onAsk,
     this.aiPanel,
+    this.askSheet,
   });
 
   /// Shift+S (null: no AI).
   final VoidCallback? onSummarize;
 
+  /// Ctrl+J (null: no AI).
+  final VoidCallback? onAsk;
+
   /// The summary card, shown above the message.
   final Widget? aiPanel;
+
+  /// The docked Ask AI sheet at the bottom of the reading column.
+  final Widget? askSheet;
   final MailController mail;
   final ReaderState reader;
   final ReaderMode mode;
@@ -179,7 +187,8 @@ class ReaderView extends StatelessWidget {
           ),
         ),
         Divider(height: 1, color: scheme.outlineVariant),
-        _Actions(mail: mail, summary: s, onReply: onReply, onSummarize: onSummarize),
+        _Actions(mail: mail, summary: s, onReply: onReply, onSummarize: onSummarize, onAsk: onAsk),
+        ?askSheet,
       ],
     );
   }
@@ -304,11 +313,12 @@ class _Notice extends StatelessWidget {
 }
 
 class _Actions extends StatelessWidget {
-  const _Actions({required this.mail, required this.summary, required this.onReply, this.onSummarize});
+  const _Actions({required this.mail, required this.summary, required this.onReply, this.onSummarize, this.onAsk});
   final MailController mail;
   final Summary? summary;
   final void Function(DraftKind kind) onReply;
   final VoidCallback? onSummarize;
+  final VoidCallback? onAsk;
   @override
   Widget build(BuildContext context) {
     Widget icon(String key, IconData icon, String tip, VoidCallback? onTap) =>
@@ -361,6 +371,13 @@ class _Actions extends StatelessWidget {
                 icon('star', s?.starred == true ? Icons.star : Icons.star_border, '${s?.starred == true ? tr('Unstar') : tr('Star')} (s)', mail.toggleStar),
               icon('unread', Icons.mark_email_unread_outlined, '${tr('Mark unread')} (Shift+U)', () => mail.act(MailOperation.unread)),
               if (onSummarize != null) icon('summarize', Icons.auto_awesome_outlined, '${tr('Summarise with AI')} (Shift+S)', onSummarize),
+              if (onAsk != null)
+                TextButton.icon(
+                  key: const ValueKey('reader-ask'),
+                  onPressed: onAsk,
+                  icon: const Icon(Icons.auto_awesome, size: 16),
+                  label: Text('${tr('Ask AI')}  Ctrl+J'),
+                ),
             ],
           ),
         );

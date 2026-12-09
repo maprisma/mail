@@ -18,6 +18,8 @@ String aiKindName(AiKind k) => switch (k) {
       AiKind.reply => tr('Reply'),
       AiKind.rewrite => tr('Rewrite'),
       AiKind.tone => tr('My tone'),
+      AiKind.ask => tr('Ask AI'),
+      AiKind.search => tr('AI search'),
     };
 
 String sizeText(int bytes) => bytes < 1024 ? trf('{0} B', [bytes]) : trf('{0} KB', [(bytes / 1024).toStringAsFixed(1)]);
@@ -217,7 +219,18 @@ final class SummaryRequest {
 /// The summary card at the top of the reading column: decisions, open questions, questions to
 /// me, action items with deadlines; each point's #n jumps to that message.
 class SummaryCard extends StatelessWidget {
-  const SummaryCard({super.key, required this.request, required this.helperName, this.destination, required this.onCancel, required this.onRetry, required this.onClose, required this.onCite});
+  const SummaryCard({
+    super.key,
+    required this.request,
+    required this.helperName,
+    this.destination,
+    required this.onCancel,
+    required this.onRetry,
+    required this.onClose,
+    required this.onCite,
+    this.onDraftAction,
+    this.draftAllowed = true,
+  });
   final SummaryRequest request;
   final String helperName;
 
@@ -225,6 +238,8 @@ class SummaryCard extends StatelessWidget {
   final String? destination;
   final VoidCallback onCancel, onRetry, onClose;
   final ValueChanged<String> onCite;
+  final ValueChanged<SummaryPoint>? onDraftAction;
+  final bool draftAllowed;
 
   @override
   Widget build(BuildContext context) {
@@ -293,6 +308,13 @@ class SummaryCard extends StatelessWidget {
                       onTap: () => onCite(r.ids[n - 1]),
                       child: Text('#$n', style: text.bodySmall?.copyWith(color: scheme.primary, decoration: TextDecoration.underline)),
                     ),
+                if (tasks && pt.owner == 'me' && onDraftAction != null)
+                  ActionChip(
+                    visualDensity: VisualDensity.compact,
+                    label: Text(tr('Create draft'), style: text.labelSmall),
+                    tooltip: draftAllowed ? tr('Create draft') : tr('Switched off in Maprisma Settings › AI.'),
+                    onPressed: draftAllowed ? () => onDraftAction!(pt) : null,
+                  ),
               ],
             ),
           ));

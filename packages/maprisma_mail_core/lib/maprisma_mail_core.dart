@@ -23,6 +23,7 @@ export 'src/rpc/wire.dart';
 export 'src/settings.dart';
 export 'src/threads.dart';
 export 'src/ai/ask_ai.dart' show AskError, AskRunner, LocalModel, forwardWarning, helperDestination, helperStates;
+export 'src/ai/ask_thread.dart';
 export 'src/ai/mail_ai.dart';
 export 'src/ai/mail_rules.dart';
 export 'src/ai/prompts.dart';

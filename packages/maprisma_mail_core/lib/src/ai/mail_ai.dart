@@ -19,14 +19,16 @@ import 'package:path/path.dart' as p;
 import '../i18n.dart';
 import '../notifier.dart';
 import '../settings.dart' show aiSettingsUnreadable;
+import 'action_log.dart';
 import 'ask_ai.dart';
+import 'ask_thread.dart';
 import 'mail_rules.dart';
 import 'prompts.dart';
 import 'sanitize.dart';
 import 'tone.dart';
 
 /// What an AI job does.
-enum AiKind { summary, reply, rewrite, tone }
+enum AiKind { summary, reply, rewrite, tone, ask, search }
 
 /// One entry of the AI log.
 final class AiLogEntry {
@@ -129,6 +131,7 @@ final class MailAi extends Notifier {
   ({AiKind kind, String key})? lastErrorFor;
 
   final _summaries = <String, ThreadSummary>{};
+  final _proposals = <String, AskProposal>{};
   List<Map<String, dynamic>>? _states;
   DateTime _statesAt = DateTime.fromMillisecondsSinceEpoch(0);
 
@@ -300,10 +303,10 @@ final class MailAi extends Notifier {
     runner.cancel();
   }
 
-  /// Cancels a summary that isn't about [threadKey] (another thread was opened).
+  /// Cancels a summary or thread Ask that isn't about [threadKey] (another thread was opened).
   void threadChanged(String? threadKey) {
     final j = _job;
-    if (j != null && j.kind == AiKind.summary && j.key != threadKey) cancel();
+    if (j != null && (j.kind == AiKind.summary || j.kind == AiKind.ask) && j.key != threadKey) cancel();
   }
 
   /// Takes the one job slot at once (before any await), or refuses.
@@ -487,6 +490,194 @@ final class MailAi extends Notifier {
         translateTo: translateTo,
       );
       return cleanBody(await _ask(j, helper, accountId, prompt));
+    } finally {
+      _end(j);
+    }
+  }
+
+  /// Step 4 (Ctrl+J): asks a question about the open thread or current draft and returns a
+  /// structured answer with clickable `#n` citations and validated, session-scoped action chips.
+  Future<AskAnswer> askThread({
+    required String accountId,
+    required String threadKey,
+    required String latestId,
+    required List<String> ids,
+    required OpenView open,
+    required String ownAddress,
+    required String question,
+    AskScope scope = AskScope.thread,
+    String draftText = '',
+    List<String> knownFolders = const [],
+  }) async {
+    final cleanQ = question.trim();
+    if (cleanQ.isEmpty) throw AiUnavailable(tr('Please enter a question.'));
+    final pinnedIds = List<String>.unmodifiable(ids);
+    final j = _begin(AiKind.ask, threadKey);
+    try {
+      final target = await _helper(j, accountId);
+      final messages = pinnedIds.isEmpty
+          ? const <AiMessage>[]
+          : await threadMessages(accountId, pinnedIds, open, ownAddress: ownAddress, check: () => _check(j));
+      final tag = frameTag();
+      final framed = messages.isEmpty ? '' : frameMessages(messages, tag);
+      final maskedDraft = maskSecrets(draftText);
+      final prompt = askThreadPrompt(
+        scope: scope,
+        question: maskSecrets(cleanQ),
+        framedThread: framed,
+        tag: tag,
+        userAddress: ownAddress,
+        language: currentLanguage,
+        draftText: maskedDraft,
+        knownFolders: knownFolders,
+      );
+      final answer = await _ask(j, target, accountId, prompt);
+      final allowedUrlSource = [
+        for (final m in messages) m.text,
+        maskedDraft,
+        cleanQ,
+      ].join('\n');
+      final parsed = parseAskAnswer(
+        answer,
+        scope: scope,
+        question: cleanQ,
+        messageCount: messages.length,
+        accountId: accountId,
+        threadKey: threadKey,
+        latestId: latestId,
+        rules: rules,
+        knownFolders: knownFolders.toSet(),
+        allowedUrlSource: allowedUrlSource,
+        ids: [for (final m in messages) m.id],
+        targetIds: pinnedIds,
+        draftHash: scope == AskScope.draft ? draftTextHash(draftText) : '',
+        draftHadMasked: scope == AskScope.draft && maskedDraft != draftText,
+        helperName: target.helper.name,
+        destination: target.helper.destination,
+        promptPreview: prompt,
+      );
+      if (parsed == null) {
+        lastError = tr('The AI did not answer in the expected form. Try again.');
+        lastErrorFor = (kind: AiKind.ask, key: threadKey);
+        throw AskError(lastError);
+      }
+      for (final p in parsed.proposals) {
+        _proposals[p.proposalId] = p;
+        if (_proposals.length > 64) _proposals.remove(_proposals.keys.first);
+      }
+      return parsed.answer;
+    } finally {
+      _end(j);
+    }
+  }
+
+  /// Validates a single-use [AskProposal] before execution (staleness on `accountId`,
+  /// `threadKey`, `latestId`, and draft text hash + live `MailRules.read`). Does NOT log `'ok'`
+  /// until [finishProposal] is called after the action succeeds; logs `'blocked'` if refused by rules.
+  AskProposal validateProposal(
+    String proposalId, {
+    required String accountId,
+    required String threadKey,
+    required String latestId,
+    required String stateHome,
+    String? currentDraftText,
+  }) {
+    final proposal = _proposals[proposalId];
+    if (proposal == null || proposal.used) {
+      throw AiUnavailable(tr('This AI suggestion is no longer valid. Ask again if you still want it.'));
+    }
+    if (proposal.accountId != accountId ||
+        proposal.threadKey != threadKey ||
+        proposal.latestId != latestId) {
+      throw AiUnavailable(tr('This conversation changed since the suggestion was made. Ask again.'));
+    }
+    if (proposal.draftHash.isNotEmpty) {
+      if (proposal.draftHadMasked) {
+        throw AiUnavailable(tr('Your draft contained masked details (codes, passwords or links): edit it manually so nothing is lost.'));
+      }
+      if (currentDraftText != null && draftTextHash(currentDraftText) != proposal.draftHash) {
+        throw AiUnavailable(tr('Your draft changed since the suggestion was made. Ask again.'));
+      }
+    }
+    final liveRules = MailRules.read(sharedSettingsFile);
+    if (!liveRules.allows(proposal.actionId)) {
+      appendMailAiLog(
+        stateHome,
+        op: proposal.proposalId,
+        action: proposal.actionId,
+        target: proposal.folder.isNotEmpty ? proposal.folder : proposal.kind.name,
+        result: 'blocked',
+      );
+      throw AiUnavailable(tr('Switched off in Maprisma Settings › AI.'), settings: true);
+    }
+    return proposal;
+  }
+
+  /// Marks [proposal] consumed and writes the final outcome (`'ok'`, `'failed'`, `'unsupported'`)
+  /// to the shared `actions.jsonl` audit log.
+  void finishProposal(AskProposal proposal, {required String stateHome, required String result}) {
+    if (result == 'ok') proposal.used = true;
+    appendMailAiLog(
+      stateHome,
+      op: proposal.proposalId,
+      action: proposal.actionId,
+      target: proposal.folder.isNotEmpty ? proposal.folder : proposal.kind.name,
+      result: result,
+    );
+  }
+
+  /// Convenience wrapper for single-step callers/tests: validates and logs `'ok'`.
+  AskProposal consumeProposal(
+    String proposalId, {
+    required String accountId,
+    required String threadKey,
+    required String latestId,
+    required String stateHome,
+    String? currentDraftText,
+  }) {
+    final p = validateProposal(
+      proposalId,
+      accountId: accountId,
+      threadKey: threadKey,
+      latestId: latestId,
+      stateHome: stateHome,
+      currentDraftText: currentDraftText,
+    );
+    finishProposal(p, stateHome: stateHome, result: 'ok');
+    return p;
+  }
+
+  /// Step 4 ("Search in your own words"): sends only the masked search question and today's date
+  /// (never mail bodies or folder names) and returns editable Maprisma filter chips.
+  Future<SearchTranslation> translateSearch({
+    required String accountId,
+    required String question,
+    DateTime? now,
+  }) async {
+    final cleanQ = question.trim();
+    if (cleanQ.isEmpty) throw AiUnavailable(tr('Please enter a question.'));
+    final j = _begin(AiKind.search, 'search:$accountId');
+    try {
+      final target = await _helper(j, accountId);
+      final clock = now ?? DateTime.now();
+      final prompt = searchPrompt(
+        question: maskSecrets(cleanQ),
+        now: clock,
+        language: currentLanguage,
+      );
+      final answer = await _ask(j, target, accountId, prompt);
+      final filters = parseSearchFilters(answer, now: clock);
+      if (filters == null) {
+        lastError = tr('The AI did not answer in the expected form. Try again.');
+        lastErrorFor = (kind: AiKind.search, key: 'search:$accountId');
+        throw AskError(lastError);
+      }
+      return SearchTranslation(
+        question: cleanQ,
+        filters: filters,
+        helperName: target.helper.name,
+        destination: target.helper.destination,
+      );
     } finally {
       _end(j);
     }
