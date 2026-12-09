@@ -65,8 +65,17 @@ def main():
         shutil.rmtree(ROOT / 'flutter_app/build/flutter_assets', ignore_errors=True)
         subprocess.run(['flutter', 'build', 'linux', '--release'], cwd=ROOT / 'flutter_app', env=build_env, check=True)
         subprocess.run([str(ROOT / 'tools/build-backend'), str(bundle)], cwd=ROOT, env=build_env, check=True)
+        (bundle / 'bin').mkdir(exist_ok=True)
+        mcp_bin = bundle / 'bin/maprisma-mail-mcp'
+        subprocess.run(
+            ['dart', 'compile', 'exe', 'bin/maprisma_mail_mcp.dart', '-o', str(mcp_bin)],
+            cwd=ROOT / 'packages/maprisma_mail_core',
+            env=build_env,
+            check=True,
+        )
+        mcp_bin.chmod(0o755)
 
-    for need in (BINARY, 'lib/libapp.so', 'data/flutter_assets/version.json', 'bin/omamail'):
+    for need in (BINARY, 'lib/libapp.so', 'data/flutter_assets/version.json', 'bin/omamail', 'bin/maprisma-mail-mcp'):
         if not (bundle / need).exists():
             sys.exit(f'missing in bundle: {bundle / need}')
 
