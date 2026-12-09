@@ -25,13 +25,8 @@ pub struct Status {
     pub accounts_ok: bool,
 }
 
-/// The window's process as the file names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Process {
-    pub pid: u32,
-    /// Start time in clock ticks since boot (field 22 of /proc/<pid>/stat).
-    pub start: u64,
-}
+/// The window's process as the file names it (maprisma-kit-applet's `pidfile`).
+pub use maprisma_kit_applet::pidfile::{Process, start_time};
 
 /// The file's values and the window's process, or None when it isn't a state file of version 1
 /// with a pid and a start time.
@@ -46,19 +41,10 @@ pub fn parse_state(text: &str) -> Option<(Process, Status)> {
     Some((Process { pid, start }, Status { running: true, unread: count("unread"), accounts: count("accounts"), accounts_ok: v.get("accounts_ok").and_then(|x| x.as_bool()).unwrap_or(true) }))
 }
 
-/// Field 22 (`starttime`) of a stat line; the name in field 2 may hold spaces or ')', so the
-/// fields are counted after the last ')'.
-pub fn start_time(stat: &str) -> Option<u64> {
-    let rest = &stat[stat.rfind(')')? + 1..];
-    rest.split_whitespace().nth(19)?.parse().ok()
-}
-
 /// The process is the Maprisma Mail window the file names (under [proc], normally /proc): same
 /// start time and name. A pid reused after a crash, by Mail or another program, does not count.
 pub fn window_alive(proc: &Path, p: Process) -> bool {
-    let dir = proc.join(p.pid.to_string());
-    let named = std::fs::read_to_string(dir.join("comm")).map(|c| c.trim_end() == crate::programs::WINDOW).unwrap_or(false);
-    named && std::fs::read_to_string(dir.join("stat")).ok().as_deref().and_then(start_time) == Some(p.start)
+    maprisma_kit_applet::pidfile::alive(proc, p, crate::programs::WINDOW)
 }
 
 /// The state now: from the file when its window runs, else closed.
@@ -68,12 +54,8 @@ pub fn read(paths: &Paths, proc: &Path) -> Status {
 
 /// The file's values, or None when it is missing, too large, a link or broken.
 fn read_file(file: &Path) -> Option<(Process, Status)> {
-    // a few hundred bytes; anything much larger is not ours
-    let meta = std::fs::symlink_metadata(file).ok()?;
-    if !meta.is_file() || meta.len() > 4096 {
-        return None;
-    }
-    std::fs::read_to_string(file).ok().as_deref().and_then(parse_state)
+    // a few hundred bytes; anything much larger is not ours (no link, no FIFO wait)
+    maprisma_kit_applet::files::read_regular_file(file, 4096).as_deref().and_then(parse_state)
 }
 
 /// [read] for a bar that looks every few seconds: the file is read again only when it changed;

@@ -1,7 +1,11 @@
 //! Where Maprisma Mail keeps what the bar reads (as the core's paths.dart and bar_state.dart):
 //! the settings (`$XDG_CONFIG_HOME/maprisma-mail/settings.json`, for the language) and the
 //! window's state for the icon (`$XDG_RUNTIME_DIR/maprisma-mail/state.json`).
-use std::path::{Path, PathBuf};
+use maprisma_kit_applet::files::Xdg;
+use std::path::PathBuf;
+
+/// The largest settings file read for the language (the window's are a few KiB).
+pub const MAX_SETTINGS_BYTES: u64 = 256 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Paths {
@@ -14,13 +18,12 @@ pub struct Paths {
 impl Paths {
     /// From an environment lookup (XDG_* when absolute, else the defaults under HOME).
     pub fn from(env: impl Fn(&str) -> Option<String>) -> Self {
-        let home = PathBuf::from(env("HOME").unwrap_or_else(|| "/".into()));
-        let config = match env("XDG_CONFIG_HOME") {
-            Some(v) if Path::new(&v).is_absolute() => PathBuf::from(v),
-            _ => home.join(".config"),
-        };
-        let runtime = env("XDG_RUNTIME_DIR").filter(|v| Path::new(v).is_absolute()).map(|v| PathBuf::from(v).join("maprisma-mail"));
-        Paths { config: config.join("maprisma-mail"), runtime, home }
+        let xdg = Xdg::from(env);
+        Paths {
+            config: xdg.config.join("maprisma-mail"),
+            runtime: xdg.runtime.map(|r| r.join("maprisma-mail")),
+            home: xdg.home,
+        }
     }
 
     pub fn session() -> Self {
@@ -62,13 +65,10 @@ impl Paths {
         !status.running && self.keep_running() && self.has_accounts()
     }
 
-    /// The language setting (`auto` when missing or broken).
+    /// The language setting (`auto` when missing, broken, too large, a link or not a regular
+    /// file; maprisma-kit-applet's `language_in`).
     pub fn language(&self) -> String {
-        std::fs::read_to_string(self.settings())
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-            .and_then(|v| v.get("language").and_then(|l| l.as_str()).map(str::to_string))
-            .unwrap_or_else(|| "auto".into())
+        maprisma_kit_applet::files::language_in(&self.settings(), MAX_SETTINGS_BYTES)
     }
 }
 
