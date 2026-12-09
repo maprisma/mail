@@ -12,7 +12,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:maprisma_core_kit/ai.dart';
+import 'package:maprisma_core_kit/ai.dart' hide AskRunner, helperDestination;
 import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
