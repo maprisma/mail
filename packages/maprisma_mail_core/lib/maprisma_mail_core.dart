@@ -31,5 +31,6 @@ export 'src/ai/sanitize.dart';
 export 'src/ai/tone.dart';
 export 'src/ai/word_diff.dart';
 export 'src/ai/action_log.dart';
+export 'src/mcp/mail_mcp_server.dart';
 export 'src/autoconfig.dart';
 export 'src/bar_state.dart';

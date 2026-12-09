@@ -4,8 +4,10 @@
 #   tools/install-local [--no-build]
 #
 # ~/.local/lib/maprisma-mail          the Flutter bundle, with bin/omamail (the backend, built from
-#                                     omamail's source unchanged by tools/build-backend)
+#                                     omamail's source unchanged by tools/build-backend) and
+#                                     bin/maprisma-mail-mcp (the stdio MCP server)
 # ~/.local/bin/maprisma-mail          link
+# ~/.local/bin/maprisma-mail-mcp      link to the MCP server
 # ~/.local/share/applications         com.maprisma.Mail.desktop; the icon under icons/hicolor
 # The bar icon (bar/, Rust):
 # ~/.local/bin/maprisma-mail-tray      the tray for KDE Plasma and Hyprland
@@ -46,6 +48,9 @@ if (( build )); then
   rm -rf "$root/flutter_app/build/flutter_assets"
   (cd "$root/flutter_app" && flutter build linux --release >/dev/null)
   "$root/tools/build-backend" "$bundle"
+  mkdir -p "$bundle/bin"
+  (cd "$root/packages/maprisma_mail_core" && dart compile exe bin/maprisma_mail_mcp.dart -o "$bundle/bin/maprisma-mail-mcp" >/dev/null)
+  chmod 755 "$bundle/bin/maprisma-mail-mcp"
   install -m644 "$root/LICENSE" "$bundle/share/maprisma-mail/LICENSE"
   install -m644 "$root/THIRD_PARTY_NOTICES.md" "$bundle/share/maprisma-mail/THIRD_PARTY_NOTICES.md"
   (cd "$root/bar" && cargo build --release >/dev/null)
@@ -53,7 +58,7 @@ fi
 for f in maprisma-mail-tray maprisma-mail-applet; do
   [[ -x $root/bar/target/release/$f ]] || { echo "missing in the build: bar/target/release/$f (run without --no-build)" >&2; exit 1; }
 done
-for f in maprisma-mail lib/libapp.so data/flutter_assets/version.json bin/omamail share/maprisma-mail/omamail-LICENSE; do
+for f in maprisma-mail lib/libapp.so data/flutter_assets/version.json bin/omamail bin/maprisma-mail-mcp share/maprisma-mail/omamail-LICENSE; do
   [[ -e $bundle/$f ]] || { echo "missing in the build: $f (run without --no-build)" >&2; exit 1; }
 done
 
@@ -79,6 +84,7 @@ trap - EXIT
 icons="$data/icons/hicolor/scalable/apps"
 mkdir -p "$bin" "$data/applications" "$icons"
 ln -sfn "$lib/maprisma-mail" "$bin/maprisma-mail"
+ln -sfn "$lib/bin/maprisma-mail-mcp" "$bin/maprisma-mail-mcp"
 { grep -v '^Exec=' "$root/packaging/com.maprisma.Mail.desktop"; printf 'Exec=%s\n' "$(exec_of "$bin/maprisma-mail")"; } > "$data/applications/com.maprisma.Mail.desktop.tmp.$$"
 mv -f "$data/applications/com.maprisma.Mail.desktop.tmp.$$" "$data/applications/com.maprisma.Mail.desktop"
 install -m644 "$root/packaging/com.maprisma.Mail.svg" "$icons/com.maprisma.Mail.svg"
