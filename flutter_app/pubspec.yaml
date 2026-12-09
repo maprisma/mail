@@ -1,7 +1,7 @@
 name: maprisma_mail
 description: "Maprisma Mail: mail for the Maprisma desktops, on omamail's backend."
 publish_to: 'none'
-version: 0.10.10+20
+version: 0.10.11+21
 
 environment:
   sdk: ^3.13.5

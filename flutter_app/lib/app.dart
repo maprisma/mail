@@ -144,7 +144,7 @@ class MailAppState extends State<MailApp> {
           id: 'mail',
           repo: 'maprisma/mail',
           assetPrefix: 'Maprisma-Mail',
-          version: '0.10.10',
+          version: '0.10.11',
         ),
         language: currentLanguage,
       ),
