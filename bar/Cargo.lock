@@ -3217,6 +3217,7 @@ dependencies = [
 [[package]]
 name = "maprisma-kit"
 version = "0.4.0"
+source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.4.0#5e79bbcf9439ea0e820a6abb31ce2a548e7639ae"
 dependencies = [
  "tokio",
  "zbus",
@@ -3225,6 +3226,7 @@ dependencies = [
 [[package]]
 name = "maprisma-kit-tray"
 version = "0.4.0"
+source = "git+https://github.com/maprisma/maprisma-kit-rs?tag=v0.4.0#5e79bbcf9439ea0e820a6abb31ce2a548e7639ae"
 dependencies = [
  "futures-util",
  "maprisma-kit",
