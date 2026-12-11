@@ -4,6 +4,7 @@ import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 
 import 'app_look.dart';
 import 'labels.dart';
+import 'spam_widgets.dart';
 import 'theme.dart';
 
 /// Messages dragged from the list onto a mailbox in the sidebar: their ids, taken when the drag
@@ -150,9 +151,11 @@ class MessageListState extends State<MessageList> {
             );
           }
           final m = mail.messages[i];
+          final verdict = mail.mailbox == 'spam' ? null : mail.spamVerdict(m.id);
           return MessageRow(
             key: ValueKey('row-${m.id}'),
             summary: m,
+            threat: verdict != null && verdict.isThreat ? verdict.level : ThreatLevel.clean,
             cursor: i == mail.cursor,
             open: mail.reader?.id == m.id,
             checked: mail.checked.contains(m.id),
@@ -242,8 +245,10 @@ class MessageRow extends StatefulWidget {
     this.canStar = true,
     this.sent = false,
     this.drag,
+    this.threat = ThreatLevel.clean,
   });
   final Summary summary;
+  final ThreatLevel threat;
 
   /// What a drag of this row carries onto the sidebar; null: the row is not dragged.
   final MailDrag? drag;
@@ -334,6 +339,10 @@ class _MessageRowState extends State<MessageRow> {
                       Row(
                         children: [
                           Expanded(child: Text(who, style: strong, maxLines: 1, overflow: TextOverflow.ellipsis)),
+                          if (widget.threat.isThreat) ...[
+                            const SizedBox(width: AppSpace.xs),
+                            SpamBadge(level: widget.threat),
+                          ],
                           const SizedBox(width: AppSpace.sm),
                           Text(summary.time, style: text.bodySmall?.copyWith(color: unread ? scheme.primary : scheme.onSurfaceVariant, fontFeatures: const [FontFeature.tabularFigures()])),
                         ],

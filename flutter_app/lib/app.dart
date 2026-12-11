@@ -144,7 +144,7 @@ class MailAppState extends State<MailApp> {
           id: 'mail',
           repo: 'maprisma/mail',
           assetPrefix: 'Maprisma-Mail',
-          version: '0.10.11',
+          version: '0.11.0',
         ),
         language: currentLanguage,
       ),
@@ -160,6 +160,7 @@ class MailAppState extends State<MailApp> {
         await _windowSize.flush();
         // Up to 25 s: a backend that is restarting takes calls only once it is back (≤ 20 s).
         await widget.services.mail.flushPending().timeout(const Duration(seconds: 25), onTimeout: () {});
+        widget.services.spamFilter?.flush();
       },
       onCloseRequest: () async {
         // a resize right before closing is saved first (the process may end)
@@ -250,6 +251,9 @@ class MailAppState extends State<MailApp> {
       final mail = widget.services.mail;
       mail.undoSeconds = settings['undo_seconds'] as int;
       mail.checkSeconds = settings['check_seconds'] as int;
+      if (key.startsWith('spam_') || key.startsWith('phishing_')) {
+        widget.services.spamFilter?.reloadConfig();
+      }
     });
     if (key == skinKey) _titlebar();
     _title = '';

@@ -25,8 +25,18 @@ final class FakeMessage {
     this.inReplyTo = '',
     this.images = const [],
     this.files = const {},
+    this.replyToEmail = '',
+    this.replyToName = '',
+    this.headers = const [],
+    this.links = const [],
   });
-  final String id, subject, fromName, fromEmail, body, to;
+  final String id, subject, fromName, fromEmail, body, to, replyToEmail, replyToName;
+
+  /// Optional RFC 5322 headers (`[{'name': ..., 'value': ...}]`) returned in `reader.open`.
+  final List<Map<String, String>> headers;
+
+  /// Optional extra links `(anchorText, href)` included in the rendered document tree.
+  final List<(String, String)> links;
 
   /// Attachments: file name → bytes.
   final Map<String, List<int>> files;
@@ -178,7 +188,7 @@ final class FakeMailBackend implements RpcCaller {
       'subject': m.subject,
       'snippet': m.body.replaceAll('\n', ' ').substring(0, m.body.length.clamp(0, 120)),
       'from': {'display': m.fromName, 'name': m.fromName, 'email': m.fromEmail},
-      'replyTo': {'display': '', 'name': '', 'email': ''},
+      'replyTo': {'display': m.replyToName, 'name': m.replyToName, 'email': m.replyToEmail},
       'to': [{'display': 'Me', 'name': 'Me', 'email': m.to}],
       'cc': [],
       'bcc': [],
@@ -224,7 +234,11 @@ final class FakeMailBackend implements RpcCaller {
         ...paragraphs,
         for (final _ in m.images)
           images ? _node('img', [], {'src': 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'alt': 'Picture'}) : _node('p', [_text('Picture')]),
-        _node('p', [_node('a', [_text('Open the report')], {'href': 'https://example.org/report'})]),
+        if (m.links.isEmpty)
+          _node('p', [_node('a', [_text('Open the report')], {'href': 'https://example.org/report'})])
+        else
+          for (final (label, href) in m.links)
+            _node('p', [_node('a', [_text(label)], {'href': href})]),
       ],
     };
   }
@@ -437,6 +451,11 @@ final class FakeMailBackend implements RpcCaller {
           'id': m.id,
           'hasHtml': m.html != null,
           'readerKey': '1',
+          'payload': {
+            'mimeType': 'multipart/mixed',
+            'headers': m.headers,
+            'parts': const [],
+          },
           'nativeSummary': summary(id, folder, m),
           'nativeContent': {
             'body': {'text': m.body, 'source': 'plain', 'bodyDirection': 'ltr'},
@@ -475,12 +494,36 @@ final class FakeMailBackend implements RpcCaller {
         return {'folders': [{'id': 'INBOX'}, {'id': 'Projects'}, {'id': 'Receipts'}], 'special': {}, 'capabilities': [], 'labels': []};
       case 'imap.modify':
         final id = asText(params['accountId']);
-        final dest = asText((params['addLabelIds'] as List).first);
+        final rawDest = asText((params['addLabelIds'] as List).first);
+        final dest = switch (rawDest.toUpperCase()) {
+          'SPAM' => 'spam',
+          'INBOX' => 'inbox',
+          'TRASH' => 'trash',
+          _ => rawDest,
+        };
         for (final target in params['ids'] as List) {
           final found = _find(id, '$target');
           if (found == null) continue;
           folders[id]![found.$1]!.remove(found.$2);
-          folders[id]!.putIfAbsent(dest, () => []).add(found.$2);
+          folders[id]!.putIfAbsent(dest, () => []).insert(0, found.$2);
+        }
+        return {'ok': true};
+      case 'gmail.batchModify' || 'jmap.batchModify':
+        final id = asText(params['accountId']);
+        final added = [for (final x in asList(params['addLabelIds'])) asText(x).toUpperCase()];
+        final dest = added.contains('SPAM') ? 'spam' : (added.contains('INBOX') ? 'inbox' : '');
+        if (dest.isNotEmpty) {
+          for (final target in asList(params['ids'])) {
+            final found = _find(id, '$target');
+            if (found == null) continue;
+            folders[id]![found.$1]!.remove(found.$2);
+            folders[id]!.putIfAbsent(dest, () => []).insert(0, found.$2);
+          }
+        }
+        if (method == 'gmail.batchModify') {
+          final ticket = 't-${++_revision}';
+          scheduleMicrotask(() => _notes.add(RpcNotification('gmail.settled', {'accountId': id, 'ticket': ticket, 'method': method, 'ok': true})));
+          return {'queued': true, 'ticket': ticket};
         }
         return {'ok': true};
       case 'account.conversation':

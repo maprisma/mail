@@ -34,6 +34,7 @@ final class MailPaths {
   final String home, config, cache, state;
 
   String get settingsFile => p.join(config, 'settings.json');
+  String get spamFilterFile => p.join(state, 'spam-filter.json');
 
   /// The backend's XDG roots (it appends `omamail`).
   Map<String, String> get backendEnvironment => {

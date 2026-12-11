@@ -17,6 +17,7 @@ final class MailServices {
     this.omamailInstalled = false,
     this.backendVersion = '',
     this.ai,
+    this.spamFilter,
     this.stateHome = '',
     this.openUrl,
   });
@@ -26,6 +27,9 @@ final class MailServices {
 
   /// Mail's AI (null: no AI in this window, e.g. tests that don't need it).
   final MailAi? ai;
+
+  /// Local automatic spam & phishing filter (null in minimal tests that don't wire it).
+  final SpamFilterService? spamFilter;
 
   /// XDG_STATE_HOME (the shared Ask AI log lives below it).
   final String stateHome;
@@ -60,6 +64,10 @@ final class MailServices {
     });
     final state = await backend.start();
     final api = MailApi(_SupervisorCaller(backend));
+    final spamFilter = SpamFilterService(
+      store: SpamStore(file: where.spamFilterFile),
+      readConfig: () => SpamConfig.fromSettings(store.read()),
+    );
     final mail = MailController(
       api: api,
       notifications: backend.notifications,
@@ -68,6 +76,7 @@ final class MailServices {
       checkSeconds: s['check_seconds'] as int,
       // Archive, trash, spam and move wait this long for Undo (z, the snackbar).
       actionDelay: const Duration(seconds: 5),
+      spamFilter: spamFilter,
     );
     if (!state.ready) {
       mail.started = true;
@@ -89,6 +98,7 @@ final class MailServices {
     Timer.periodic(const Duration(minutes: 15), (_) => ai.pruneDebugLog());
     return MailServices(
       ai: ai,
+      spamFilter: spamFilter,
       stateHome: p.dirname(where.state),
       mail: mail,
       setup: AccountSetup(

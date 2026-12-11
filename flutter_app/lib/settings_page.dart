@@ -11,6 +11,7 @@ import 'app_look.dart';
 import 'labels.dart';
 import 'services.dart';
 import 'skin.dart';
+import 'spam_widgets.dart';
 import 'theme.dart';
 
 /// Maprisma Mail's settings: the family's Window section (Language, Corners, F12), reading and
@@ -161,6 +162,12 @@ class MailSettingsPage extends StatelessWidget {
                     onChanged: (v) => onSetting('keep_running', v),
                   ),
                 ],
+              ),
+              SpamSettingsSection(
+                mail: mail,
+                settings: settings,
+                onSetting: onSetting,
+                filter: services.spamFilter,
               ),
               if (services.ai != null) _aiSection(context, services.ai!),
               SettingsSection(

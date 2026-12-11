@@ -6,6 +6,7 @@ import 'attachments.dart';
 import 'document_view.dart';
 import 'labels.dart';
 import 'message_list.dart' show EmptyState;
+import 'spam_widgets.dart';
 import 'theme.dart';
 
 /// The reader (omamail's DESIGN.md "Reader"): subject and state, sender, recipients and time,
@@ -19,6 +20,7 @@ class ReaderView extends StatelessWidget {
     required this.mode,
     required this.onMode,
     required this.onLink,
+    this.onLinkTap,
     required this.onReply,
     required this.onBack,
     this.scroll,
@@ -45,6 +47,7 @@ class ReaderView extends StatelessWidget {
   final ReaderMode mode;
   final ValueChanged<ReaderMode> onMode;
   final void Function(String url) onLink;
+  final void Function(String url, String anchorText)? onLinkTap;
   final void Function(DraftKind kind) onReply;
   final VoidCallback onBack;
   final ScrollController? scroll;
@@ -123,7 +126,26 @@ class ReaderView extends StatelessWidget {
         ],
       ),
     );
+    final verdict = mail.spamVerdict(reader.id);
+    final inSpam = mail.mailbox == 'spam';
+    final showSpamBanner = (verdict != null && verdict.isThreat) || inSpam;
     final notices = <Widget>[
+      if (showSpamBanner)
+        SpamWarningBanner(
+          verdict: verdict,
+          inSpamMailbox: inSpam,
+          senderEmail: s?.from.email ?? '',
+          onMoveToSpam: !inSpam && mail.canDo(MailOperation.spam) ? () => mail.act(MailOperation.spam, ids: [reader.id]) : null,
+          onNotSpam: (inSpam && mail.canMarkNotSpam) || (!inSpam && verdict != null && verdict.isThreat)
+              ? () => mail.markNotSpam(ids: [reader.id])
+              : null,
+          onTrustSender: (s != null && !s.isSent && s.from.email.isNotEmpty && mail.spamFilter != null && !matchesSenderRules(s.from.email, mail.spamFilter!.trustedSenders))
+              ? () => mail.trustSender(s.from.email, messageId: reader.id)
+              : null,
+          onDismiss: !inSpam && verdict != null && mail.spamFilter != null
+              ? () => mail.spamFilter!.dismissWarning(mail.activeId, reader.id)
+              : null,
+        ),
       if (reader.blockedImages > 0 && !reader.imagesLoaded && mode != ReaderMode.plain)
         _Notice(
           key: const ValueKey('images-notice'),
@@ -144,7 +166,7 @@ class ReaderView extends StatelessWidget {
             child: Center(child: CircularProgressIndicator()),
           )
         : doc != null
-        ? DocumentView(key: ValueKey('doc-${reader.id}-${mode.name}-${reader.imagesLoaded}'), root: doc, onLink: onLink)
+        ? DocumentView(key: ValueKey('doc-${reader.id}-${mode.name}-${reader.imagesLoaded}'), root: doc, onLink: onLink, onLinkTap: onLinkTap)
         : SelectableText(
             reader.plainText.isEmpty ? (s?.snippet ?? '') : reader.plainText,
             key: const ValueKey('plain-body'),
@@ -367,6 +389,8 @@ class _Actions extends StatelessWidget {
               const SizedBox(width: AppSpace.sm),
               if (mail.canDo(MailOperation.archive)) icon('archive', Icons.archive_outlined, '${tr('Archive')} (e)', () => mail.act(MailOperation.archive)),
               if (mail.canDo(MailOperation.trash)) icon('trash', Icons.delete_outline, '${tr('Move to the trash')} (d)', () => mail.act(MailOperation.trash)),
+              if (mail.canDo(MailOperation.spam)) icon('spam', Icons.report_outlined, tr('Report spam'), () => mail.act(MailOperation.spam)),
+              if (mail.canMarkNotSpam) icon('not-spam', Icons.verified_user_outlined, tr('Not spam'), () => mail.markNotSpam()),
               if (mail.canDo(MailOperation.star))
                 icon('star', s?.starred == true ? Icons.star : Icons.star_border, '${s?.starred == true ? tr('Unstar') : tr('Star')} (s)', mail.toggleStar),
               icon('unread', Icons.mark_email_unread_outlined, '${tr('Mark unread')} (Shift+U)', () => mail.act(MailOperation.unread)),

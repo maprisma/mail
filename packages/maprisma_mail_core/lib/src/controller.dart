@@ -18,6 +18,8 @@ import 'models.dart';
 import 'notifier.dart';
 import 'rpc/client.dart';
 import 'rpc/wire.dart';
+import 'spam/spam_filter.dart';
+import 'spam/spam_models.dart';
 import 'threads.dart';
 
 /// The reader's state for the open message.
@@ -76,16 +78,25 @@ final class MailController extends Notifier {
     this.undoSeconds = 10,
     this.checkSeconds = 120,
     this.actionDelay = Duration.zero,
+    this.spamFilter,
     Future<void> Function(String path)? openExternal,
   }) : openExternal = openExternal ?? _xdgOpen {
     _subscriptions.add(notifications.listen(_onNotification));
     if (backendRestarted != null) {
       _subscriptions.add(backendRestarted.listen((_) => unawaited(_afterRestart())));
     }
+    spamFilter?.addListener(notify);
   }
 
   final MailApi api;
+  final SpamFilterService? spamFilter;
   final _subscriptions = <StreamSubscription<Object?>>[];
+  final _scanningAccounts = <String>{};
+  final _rescanPending = <String>{};
+  final _lastFingerprints = <String, String>{};
+  final _gmailTickets = <String, Completer<Map<String, dynamic>>>{};
+  bool _disposed = false;
+  bool scanningSpam = false;
   int pageSize;
 
   /// Seconds a sent message waits in the outbox (Undo send, Alt+Z) — 0 to 60.
@@ -283,6 +294,9 @@ final class MailController extends Notifier {
   Future<void> accountRemoved(String id) async {
     unread.remove(id);
     outbox.remove(id);
+    _lastFingerprints.remove(id);
+    _rescanPending.remove(id);
+    spamFilter?.clearAccount(id);
     if (activeId == id) activeId = '';
     await reloadAccounts();
     if (activeId.isNotEmpty) await load();
@@ -369,6 +383,9 @@ final class MailController extends Notifier {
       if (generation == _listGeneration) {
         loading = false;
         notify();
+        if (query.isEmpty && (mailbox == 'inbox' || mailbox == 'unread')) {
+          _scheduleSpamScan(a, List<Summary>.of(messages));
+        }
       }
     }
   }
@@ -523,6 +540,21 @@ final class MailController extends Notifier {
       notify();
       final summary = state.summary ?? messages.where((m) => m.id == target).firstOrNull;
       if (summary != null && summary.unread) unawaited(act(MailOperation.read, ids: [target], quiet: true));
+      if (summary != null && mailbox != 'sent' && mailbox != 'drafts') {
+        final sf = spamFilter;
+        if (sf != null && sf.config.enabledFor(a.id) && !sf.isScanned(a.id, target)) {
+          try {
+            sf.evaluate(
+              accountId: a.id,
+              summary: summary,
+              view: view,
+              countStats: mailbox == 'inbox' || mailbox == 'unread',
+            );
+          } on Object {
+            // never break message reading on an unexpected analyzer error
+          }
+        }
+      }
       await _conversation(state, summary, member: member, generation: generation);
     } on RpcError catch (e) {
       if (generation != _readerGeneration) return;
@@ -629,10 +661,26 @@ final class MailController extends Notifier {
   bool canDo(MailOperation op) => switch (op) {
         MailOperation.archive => provider.can('archive') && mailbox != 'archive',
         MailOperation.star || MailOperation.unstar => provider.can('star'),
-        MailOperation.spam => provider.can('spam') && mailbox != 'spam',
+        MailOperation.spam => (provider.can('spam') || _imapFolders(account?.provider ?? '')) && mailbox != 'spam',
         MailOperation.trash => mailbox != 'trash',
         _ => true,
       };
+
+  /// Whether "Not spam" (move back to Inbox) is available for the current account & mailbox.
+  /// (omamail's JMAP mutation does not clear `mailboxIds/<junk>` or `$junk`, so only IMAP/Outlook/Gmail
+  /// can move messages out of Spam on the server.)
+  bool get canMarkNotSpam {
+    final p = account?.provider ?? '';
+    return mailbox == 'spam' && (p == 'imap' || p == 'outlook' || p == 'gmail');
+  }
+
+  /// Cached spam/phishing verdict for [messageId] in [accountId] (default: active account).
+  SpamVerdict? spamVerdict(String messageId, {String? accountId}) {
+    final sf = spamFilter;
+    final id = accountId ?? activeId;
+    if (sf == null || id.isEmpty || !sf.config.enabledFor(id)) return null;
+    return sf.verdictFor(id, messageId);
+  }
 
   /// e, d, s, Shift+I, Shift+U: runs [op] with an optimistic display; reverts on failure.
   Future<bool> act(MailOperation op, {List<String>? ids, bool quiet = false}) async {
@@ -650,6 +698,8 @@ final class MailController extends Notifier {
         (mailbox == 'unread' && op == MailOperation.read && !quiet) || (mailbox == 'starred' && op == MailOperation.unstar);
     final readerWasOpen = reader != null && targetIds.contains(reader!.id);
     final openBefore = reader?.id;
+    final openBeforeSummary = reader?.summary;
+    final openBeforeView = reader?.view;
     if (removes) {
       final firstIndex = messages.indexWhere((m) => targetIds.contains(m.id));
       messages = [for (final m in messages) if (!targetIds.contains(m.id)) m];
@@ -691,21 +741,46 @@ final class MailController extends Notifier {
     notify();
     final undoable = removes && !quiet && actionDelay > Duration.zero && (op == MailOperation.archive || op == MailOperation.trash || op == MailOperation.spam);
     if (undoable) {
-      _defer(_PendingAction(a.id, targetIds, view, before, beforeCursor, () => _send(a.id, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes, told: true, hold: hold),
-          readerId: readerWasOpen ? openBefore : null, nextReaderId: reader?.id, hold: hold));
+      _defer(_PendingAction(
+          a.id,
+          targetIds,
+          view,
+          before,
+          beforeCursor,
+          () => _send(a, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes, told: true, hold: hold, openBeforeId: openBefore, openBeforeSummary: openBeforeSummary, openBeforeView: openBeforeView),
+          readerId: readerWasOpen ? openBefore : null,
+          nextReaderId: reader?.id,
+          hold: hold));
       tell('done_${op.name}', [targetIds.length], false, true);
       return true;
     }
-    return _send(a.id, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes, hold: hold);
+    return _send(a, op, targetIds, view, before, beforeCursor, quiet: quiet, removes: removes, hold: hold, openBeforeId: openBefore, openBeforeSummary: openBeforeSummary, openBeforeView: openBeforeView);
   }
 
   /// [op] to the server now; a failure puts the rows back (in the same view only).
-  Future<bool> _send(String accountId, MailOperation op, List<String> targetIds, int view, List<Summary> before, int beforeCursor, {required bool quiet, required bool removes, bool told = false, _UnreadHold? hold}) async {
+  Future<bool> _send(MailAccount account, MailOperation op, List<String> targetIds, int view, List<Summary> before, int beforeCursor,
+      {required bool quiet, required bool removes, bool told = false, _UnreadHold? hold, String? openBeforeId, Summary? openBeforeSummary, Map<String, dynamic>? openBeforeView}) async {
+    final accountId = account.id;
     hold?.phase = _HoldPhase.sending;
     try {
-      final result = await api.mailAct(accountId, op, targetIds);
-      final failed = [for (final id in asList(result['failedIds'])) asText(id)];
+      final List<String> failed;
+      if (op == MailOperation.spam && _imapFolders(account.provider)) {
+        final ok = await _moveToSpamOnServer(account, targetIds);
+        failed = ok ? const [] : targetIds;
+      } else {
+        final result = await api.mailAct(accountId, op, targetIds);
+        failed = [for (final id in asList(result['failedIds'])) asText(id)];
+      }
       _settleUnread(hold, back: failed);
+      if (op == MailOperation.spam && spamFilter != null) {
+        for (final id in targetIds) {
+          if (failed.contains(id)) continue;
+          final s = before.where((m) => m.id == id).firstOrNull ?? (id == openBeforeId ? openBeforeSummary : null);
+          if (s != null) {
+            spamFilter!.trainSpam(accountId: accountId, summary: s, view: id == openBeforeId ? openBeforeView : null);
+          }
+        }
+      }
       if (failed.isNotEmpty) {
         _revert(view, before, beforeCursor, failed);
         tell('action_partly_failed', [failed.length]);
@@ -840,6 +915,358 @@ final class MailController extends Notifier {
       return;
     }
     await send();
+  }
+
+  // --- Spam & phishing automatic scanning and user feedback ------------------------------------
+
+  static const _junkFolderNames = {
+    'spam', 'junk', 'junk email', 'junk e-mail', 'spamverdacht', 'unerwünscht',
+    'courrier indésirable', 'correo no deseado', 'posta indesiderata',
+    'ongewenste e-mail', 'lixo eletrônico', 'bulk', 'bulk mail',
+  };
+
+  /// Moves [ids] to Spam/Junk on the server across Gmail, JMAP, IMAP, and Outlook.
+  /// Returns true on success; false when no Junk/Spam folder is available on this account.
+  Future<bool> _moveToSpamOnServer(MailAccount a, List<String> ids) async {
+    if (ids.isEmpty) return false;
+    if (_imapFolders(a.provider)) {
+      try {
+        await api.imapSpam(a.id, ids);
+        return true;
+      } on RpcError catch (e) {
+        if (e.message != 'imap_folder_unavailable' && e.message != 'mail_mailbox_unavailable') rethrow;
+        // Fallback: inspect server folder labels (decoded UTF-8 `name`, raw IMAP UTF-7 `id`)
+        // for localized Junk/Spam folders without RFC 6154 \Junk flag.
+        try {
+          final folders = await api.imapFolders(a.id);
+          final special = asMap(folders['special']);
+          var target = asText(special['\\junk']);
+          if (target.isEmpty) {
+            final candidates = asList(folders['labels']).isNotEmpty ? asList(folders['labels']) : asList(folders['folders']);
+            for (final f in candidates) {
+              final m = asMap(f);
+              final wireId = asText(m['id']).isNotEmpty ? asText(m['id']) : asText(m['name']);
+              final displayName = asText(m['name']).isNotEmpty ? asText(m['name']) : wireId;
+              final delim = asText(m['delimiter']);
+              final parts = delim.isNotEmpty ? displayName.split(delim) : displayName.split(RegExp(r'[./]'));
+              final leaf = parts.last.trim().toLowerCase();
+              if (_junkFolderNames.contains(leaf) && m['selectable'] != false && wireId.isNotEmpty) {
+                target = wireId;
+                break;
+              }
+            }
+          }
+          if (target.isEmpty) return false;
+          await api.imapMove(a.id, ids, target);
+          return true;
+        } on RpcError {
+          return false;
+        }
+      }
+    }
+    final info = providers[a.provider] ?? ProviderInfo.fallback;
+    if (!info.can('spam')) return false;
+    final res = await api.mailAct(a.id, MailOperation.spam, ids);
+    final failed = [for (final id in asList(res['failedIds'])) asText(id)];
+    return failed.isEmpty;
+  }
+
+  Future<bool> _moveToInboxOnServer(MailAccount a, List<String> ids) async {
+    if (ids.isEmpty) return false;
+    switch (a.provider) {
+      case 'imap' || 'outlook':
+        await api.imapNotSpam(a.id, ids);
+        return true;
+      case 'gmail':
+        final res = await api.gmailNotSpam(a.id, ids);
+        if (res['queued'] == true) {
+          final ticket = asText(res['ticket']);
+          if (ticket.isNotEmpty) {
+            final c = _gmailTickets.putIfAbsent(ticket, () => Completer<Map<String, dynamic>>());
+            try {
+              final settled = await c.future.timeout(const Duration(seconds: 30));
+              if (settled['ok'] != true) {
+                throw RpcError(-32000, asText(settled['error']).isEmpty ? 'gmail_modify_failed' : asText(settled['error']), 'gmail.batchModify');
+              }
+            } finally {
+              _gmailTickets.remove(ticket);
+            }
+          }
+        }
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  /// Marks [ids] as "Not spam":
+  /// - In the Spam mailbox, moves them back to Inbox and trains the local filter as ham.
+  /// - In Inbox/Unread/Search, dismisses the threat banner/badge and trains the local filter as ham.
+  Future<bool> markNotSpam({List<String>? ids, bool trustSender = false}) async {
+    final a = account;
+    final targetIds = ids ?? targets();
+    if (a == null || targetIds.isEmpty) return false;
+
+    final sf = spamFilter;
+    final currentView = reader?.view;
+    final inSpam = mailbox == 'spam';
+
+    if (!inSpam) {
+      if (sf != null) {
+        for (final id in targetIds) {
+          final s = messages.where((m) => m.id == id).firstOrNull ?? (reader?.id == id ? reader?.summary : null);
+          if (s != null) {
+            sf.trainHam(accountId: a.id, summary: s, view: reader?.id == id ? currentView : null, trustSenderToo: trustSender);
+          } else {
+            sf.dismissWarning(a.id, id);
+          }
+        }
+      }
+      tell(trustSender ? 'sender_trusted' : 'done_not_spam', [targetIds.length]);
+      notify();
+      return true;
+    }
+
+    if (!canMarkNotSpam) {
+      tell('action_unavailable', ['not_spam']);
+      return false;
+    }
+
+    final before = List<Summary>.of(messages);
+    final beforeCursor = cursor;
+    final view = _view;
+    final readerWasOpen = reader != null && targetIds.contains(reader!.id);
+    final openBefore = reader?.id;
+    final openBeforeSummary = reader?.summary;
+    final firstIndex = messages.indexWhere((m) => targetIds.contains(m.id));
+    messages = [for (final m in messages) if (!targetIds.contains(m.id)) m];
+    checked.removeAll(targetIds);
+    cursor = messages.isEmpty ? 0 : (firstIndex < 0 ? cursor : firstIndex).clamp(0, messages.length - 1);
+    if (readerWasOpen) {
+      if (messages.isEmpty) {
+        closeReader();
+      } else {
+        unawaited(open(messages[cursor].id));
+      }
+    }
+    notify();
+
+    Future<bool> send({bool told = false}) async {
+      try {
+        final ok = await _moveToInboxOnServer(a, targetIds);
+        if (!ok) {
+          _revert(view, before, beforeCursor, targetIds);
+          tell('action_unavailable', ['not_spam']);
+          return false;
+        }
+        if (sf != null) {
+          for (final id in targetIds) {
+            final s = before.where((m) => m.id == id).firstOrNull ?? (id == openBefore ? openBeforeSummary : null);
+            if (s != null) {
+              sf.trainHam(accountId: a.id, summary: s, view: id == openBefore ? currentView : null, trustSenderToo: trustSender);
+            }
+          }
+        }
+        if (!told) tell('done_not_spam', [targetIds.length]);
+        unawaited(api.mailCheck(a.id).catchError((_) {}));
+        return true;
+      } on RpcError catch (e) {
+        _revert(view, before, beforeCursor, targetIds);
+        tell('action_failed', [e.message], true);
+        return false;
+      }
+    }
+
+    if (actionDelay > Duration.zero) {
+      _defer(_PendingAction(a.id, targetIds, view, before, beforeCursor, () => send(told: true), readerId: readerWasOpen ? openBefore : null, nextReaderId: reader?.id));
+      tell('done_not_spam', [targetIds.length], false, true);
+      return true;
+    }
+    return send();
+  }
+
+  /// Adds [emailOrDomain] to the trusted senders list and clears any active threat warning for [messageId].
+  void trustSender(String emailOrDomain, {String? messageId}) {
+    final sf = spamFilter;
+    final a = account;
+    if (sf == null || a == null) return;
+    sf.addTrustedSender(emailOrDomain);
+    if (messageId != null) {
+      final s = messages.where((m) => m.id == messageId).firstOrNull ?? (reader?.id == messageId ? reader?.summary : null);
+      if (s != null) sf.trainHam(accountId: a.id, summary: s, view: reader?.id == messageId ? reader?.view : null);
+    }
+    tell('sender_trusted', [emailOrDomain]);
+    notify();
+  }
+
+  /// Adds [emailOrDomain] to the blocked senders list and quarantines [messageId] if in Inbox/Unread.
+  Future<void> blockSender(String emailOrDomain, {String? messageId}) async {
+    final sf = spamFilter;
+    final a = account;
+    if (sf == null || a == null) return;
+    sf.addBlockedSender(emailOrDomain);
+    tell('sender_blocked_notice', [emailOrDomain]);
+    if (messageId != null && mailbox != 'spam') {
+      if (sf.config.spamAction == SpamAction.move && canDo(MailOperation.spam)) {
+        await act(MailOperation.spam, ids: [messageId], quiet: true);
+      } else {
+        sf.markBlockedMessage(accountId: a.id, messageId: messageId, senderEmail: emailOrDomain);
+        notify();
+      }
+    } else {
+      notify();
+    }
+  }
+
+  static const _maxAutoScanBatch = 15;
+
+  void _scheduleSpamScan(MailAccount a, List<Summary> candidates) {
+    final sf = spamFilter;
+    if (_disposed || sf == null || !sf.config.enabledFor(a.id)) return;
+    final pending = _pendingIds(a.id);
+    final unseen = [
+      for (final m in candidates)
+        if (!m.isSent && !m.isDraft && !pending.contains(m.id) && !sf.isScanned(a.id, m.id)) m,
+    ];
+    if (unseen.isEmpty) return;
+    if (_scanningAccounts.contains(a.id)) {
+      _rescanPending.add(a.id);
+      return;
+    }
+    unawaited(_scanCandidates(a, unseen.take(_maxAutoScanBatch).toList(), force: false));
+  }
+
+  Future<void> _scanAccountInbox(String accountId) async {
+    final sf = spamFilter;
+    if (_disposed || sf == null || !sf.config.enabledFor(accountId)) return;
+    final a = accounts.where((x) => x.id == accountId).firstOrNull;
+    if (a == null) return;
+    if (_scanningAccounts.contains(a.id)) {
+      _rescanPending.add(a.id);
+      return;
+    }
+    try {
+      final page = await api.mailList(a.id, mailbox: 'inbox', limit: _maxAutoScanBatch);
+      if (_disposed) return;
+      final pending = _pendingIds(a.id);
+      final list = [for (final m in asList(page['messages'])) Summary(asMap(m))];
+      final unseen = [
+        for (final m in list)
+          if (!m.isSent && !m.isDraft && !pending.contains(m.id) && !sf.isScanned(a.id, m.id)) m,
+      ];
+      if (unseen.isEmpty) return;
+      await _scanCandidates(a, unseen, force: false);
+    } on Object {
+      // non-fatal: background check failures are already reported by mail.watch
+    }
+  }
+
+  /// Manually scans the active (or specified) account's inbox messages now (Settings › Scan inbox now).
+  Future<({int scanned, int spam, int phishing, int moved})> scanInboxNow({String? accountId}) async {
+    final sf = spamFilter;
+    final a = accountId == null ? account : accounts.where((x) => x.id == accountId).firstOrNull;
+    if (sf == null || a == null) return (scanned: 0, spam: 0, phishing: 0, moved: 0);
+    if (_scanningAccounts.contains(a.id)) return (scanned: 0, spam: 0, phishing: 0, moved: 0);
+    try {
+      final page = await api.mailList(a.id, mailbox: 'inbox', limit: 30);
+      final pending = _pendingIds(a.id);
+      final list = [
+        for (final m in asList(page['messages']))
+          if (!pending.contains(asText(asMap(m)['id']))) Summary(asMap(m)),
+      ];
+      return await _scanCandidates(a, list, force: true);
+    } on Object {
+      return (scanned: 0, spam: 0, phishing: 0, moved: 0);
+    }
+  }
+
+  Future<({int scanned, int spam, int phishing, int moved})> _scanCandidates(MailAccount a, List<Summary> candidates, {required bool force}) async {
+    final sf = spamFilter;
+    if (_disposed || sf == null || !sf.config.enabledFor(a.id) || candidates.isEmpty) {
+      return (scanned: 0, spam: 0, phishing: 0, moved: 0);
+    }
+    if (!_scanningAccounts.add(a.id)) {
+      _rescanPending.add(a.id);
+      return (scanned: 0, spam: 0, phishing: 0, moved: 0);
+    }
+    scanningSpam = true;
+    notify();
+    var scanned = 0, spamCount = 0, phishingCount = 0, movedCount = 0;
+    try {
+      for (final m in candidates) {
+        if (_disposed || !sf.config.enabledFor(a.id)) break;
+        if (_pendingIds(a.id).contains(m.id)) continue;
+        final cached = sf.verdictFor(a.id, m.id);
+        if (cached != null && cached.userDismissed) continue;
+        if (!force && sf.isScanned(a.id, m.id)) continue;
+        if (m.isSent || m.isDraft) continue;
+        Map<String, dynamic>? view;
+        try {
+          // reader.open fetches full headers + body + links without ever marking the message read.
+          view = await api.readerOpen(a.id, m.id, requestId: api.requestId('spam'));
+        } on Object {
+          // Fall back to summary-only analysis if full fetch fails transiently.
+          view = null;
+        }
+        if (_disposed) break;
+        SpamVerdict verdict;
+        try {
+          // If full fetch failed transiently and summary alone looks clean, don't permanently mark
+          // scanned so a subsequent check can inspect headers/links/attachments once online.
+          final preview = view == null ? sf.evaluate(accountId: a.id, summary: m, view: null, record: false) : null;
+          if (view == null && preview != null && !preview.level.isThreat) {
+            continue;
+          }
+          verdict = sf.evaluate(accountId: a.id, summary: m, view: view);
+        } on Object {
+          continue;
+        }
+        scanned++;
+        if (verdict.level == ThreatLevel.spam) spamCount++;
+        if (verdict.level == ThreatLevel.phishing) phishingCount++;
+
+        // Never yank the message currently open in the reader out from under the user's eyes.
+        final currentlyReading = a.id == activeId && reader?.id == m.id;
+        if (verdict.shouldAutoMove && !currentlyReading && !_pendingIds(a.id).contains(m.id)) {
+          try {
+            final moved = await _moveToSpamOnServer(a, [m.id]);
+            if (moved) {
+              sf.markAutoMoved(a.id, m.id);
+              movedCount++;
+              // Remove moved row immediately so user cannot click a stale message while the batch finishes.
+              if (!_disposed && a.id == activeId && (mailbox == 'inbox' || mailbox == 'unread')) {
+                final idx = messages.indexWhere((x) => x.id == m.id);
+                if (idx >= 0) {
+                  final wasUnread = messages[idx].unread;
+                  messages = [for (final x in messages) if (x.id != m.id) x];
+                  checked.remove(m.id);
+                  cursor = messages.isEmpty ? 0 : cursor.clamp(0, messages.length - 1);
+                  if (wasUnread && unread.containsKey(a.id)) {
+                    unread[a.id] = max(0, unread[a.id]! - 1);
+                  }
+                  notify();
+                }
+              }
+            }
+          } on Object {
+            // Leave in Inbox with visible warning banner if server move fails.
+          }
+        }
+      }
+      if (movedCount > 0 && !_disposed) {
+        tell('auto_moved_spam', [movedCount]);
+        unawaited(api.mailCheck(a.id).catchError((_) {}));
+      }
+    } finally {
+      _scanningAccounts.remove(a.id);
+      scanningSpam = _scanningAccounts.isNotEmpty;
+      final rescan = _rescanPending.remove(a.id);
+      if (!_disposed) {
+        notify();
+        if (rescan) unawaited(_scanAccountInbox(a.id));
+      }
+    }
+    return (scanned: scanned, spam: spamCount, phishing: phishingCount, moved: movedCount);
   }
 
   // --- Undo (z, the snackbar) -----------------------------------------------------------------
@@ -1368,14 +1795,25 @@ final class MailController extends Notifier {
       case 'mail.updated':
         _applyCheck(n.map);
         final id = asText(n.map['accountId']);
-        if (id == activeId && query.isEmpty && (mailbox == 'inbox' || mailbox == 'unread')) {
+        final fp = asText(n.map['fingerprint']);
+        final prevFp = _lastFingerprints[id];
+        if (fp.isNotEmpty) _lastFingerprints[id] = fp;
+        final isActiveInbox = id == activeId && query.isEmpty && (mailbox == 'inbox' || mailbox == 'unread');
+        if (isActiveInbox) {
           _quietReload?.cancel();
           _quietReload = Timer(const Duration(milliseconds: 300), () => unawaited(load(quiet: true)));
+        } else if (id.isNotEmpty && (fp.isEmpty || fp != prevFp)) {
+          // Background scan for non-active accounts (or when viewing another mailbox).
+          unawaited(_scanAccountInbox(id));
         }
       case 'accounts.changed':
         unawaited(reloadAccounts().catchError((_) {}));
       case 'outbox.changed':
         _applyOutbox(n.map);
+      case 'gmail.settled':
+        final ticket = asText(n.map['ticket']);
+        final c = _gmailTickets.remove(ticket);
+        if (c != null && !c.isCompleted) c.complete(n.map);
     }
   }
 
@@ -1427,6 +1865,12 @@ final class MailController extends Notifier {
 
   @override
   void dispose() {
+    _disposed = true;
+    for (final c in _gmailTickets.values) {
+      if (!c.isCompleted) c.completeError(RpcError(-32000, 'disposed', 'gmail.settled'));
+    }
+    _gmailTickets.clear();
+    spamFilter?.removeListener(notify);
     _quietReload?.cancel();
     // Ending without a quit (tests, a crash): what waits never reaches the server; the messages
     // simply stay where they were.

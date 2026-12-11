@@ -12,14 +12,15 @@ import 'theme.dart' show monoFont;
 /// paragraphs, headings, lists, quotes, preformatted text, simple tables, links and, once
 /// allowed, pictures as data: URIs. Remote addresses are never fetched here.
 class DocumentView extends StatelessWidget {
-  const DocumentView({super.key, required this.root, required this.onLink, this.scale = 1});
+  const DocumentView({super.key, required this.root, required this.onLink, this.onLinkTap, this.scale = 1});
   final DocNode root;
   final void Function(String url) onLink;
+  final void Function(String url, String anchorText)? onLinkTap;
   final double scale;
 
   @override
   Widget build(BuildContext context) {
-    final blocks = _Builder(context, onLink, scale).blocks(root.children);
+    final blocks = _Builder(context, onLink, onLinkTap, scale).blocks(root.children);
     return SelectionArea(
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: blocks),
     );
@@ -33,11 +34,12 @@ const _blockTags = {
 };
 
 final class _Builder {
-  _Builder(this.context, this.onLink, this.scale)
+  _Builder(this.context, this.onLink, this.onLinkTap, this.scale)
       : theme = Theme.of(context),
         base = Theme.of(context).textTheme.bodyMedium!.copyWith(height: 1.45);
   final BuildContext context;
   final void Function(String) onLink;
+  final void Function(String, String)? onLinkTap;
   final double scale;
   final ThemeData theme;
   final TextStyle base;
@@ -186,17 +188,18 @@ final class _Builder {
 
   String _text(DocNode n) => n.isText ? n.text : (n.name == 'br' ? '\n' : n.children.map(_text).join());
 
-  List<InlineSpan> _inline(List<DocNode> nodes, TextStyle style, {String? link}) {
+  List<InlineSpan> _inline(List<DocNode> nodes, TextStyle style, {String? link, String linkText = ''}) {
     final out = <InlineSpan>[];
     for (final n in nodes) {
       if (n.isText) {
         final text = n.text.replaceAll(RegExp(r'[ \t\r\n]+'), ' ');
         if (text.isEmpty) continue;
         if (link != null) {
+          final anchor = linkText.isEmpty ? text.trim() : linkText;
           out.add(TextSpan(
             text: text,
             style: style.copyWith(color: theme.colorScheme.primary, decoration: TextDecoration.underline, decorationColor: theme.colorScheme.primary),
-            recognizer: TapGestureRecognizer()..onTap = () => onLink(link),
+            recognizer: TapGestureRecognizer()..onTap = () => onLinkTap != null ? onLinkTap!(link, anchor) : onLink(link),
             mouseCursor: SystemMouseCursors.click,
           ));
         } else {
@@ -208,21 +211,22 @@ final class _Builder {
         case 'br':
           out.add(const TextSpan(text: '\n'));
         case 'b' || 'strong':
-          out.addAll(_inline(n.children, style.copyWith(fontWeight: FontWeight.w700), link: link));
+          out.addAll(_inline(n.children, style.copyWith(fontWeight: FontWeight.w700), link: link, linkText: linkText));
         case 'i' || 'em' || 'cite':
-          out.addAll(_inline(n.children, style.copyWith(fontStyle: FontStyle.italic), link: link));
+          out.addAll(_inline(n.children, style.copyWith(fontStyle: FontStyle.italic), link: link, linkText: linkText));
         case 'u' || 'ins':
-          out.addAll(_inline(n.children, style.copyWith(decoration: TextDecoration.underline), link: link));
+          out.addAll(_inline(n.children, style.copyWith(decoration: TextDecoration.underline), link: link, linkText: linkText));
         case 's' || 'del' || 'strike':
-          out.addAll(_inline(n.children, style.copyWith(decoration: TextDecoration.lineThrough), link: link));
+          out.addAll(_inline(n.children, style.copyWith(decoration: TextDecoration.lineThrough), link: link, linkText: linkText));
         case 'code' || 'kbd' || 'tt' || 'samp':
-          out.addAll(_inline(n.children, style.copyWith(fontFamily: monoFont(context)), link: link));
+          out.addAll(_inline(n.children, style.copyWith(fontFamily: monoFont(context)), link: link, linkText: linkText));
         case 'small' || 'sub' || 'sup':
-          out.addAll(_inline(n.children, style.copyWith(fontSize: (style.fontSize ?? 14) * .85), link: link));
+          out.addAll(_inline(n.children, style.copyWith(fontSize: (style.fontSize ?? 14) * .85), link: link, linkText: linkText));
         case 'a':
           final href = n.attr('href');
           final safe = RegExp(r'^(https?:|mailto:)', caseSensitive: false).hasMatch(href) ? href : null;
-          out.addAll(_inline(n.children, style, link: safe ?? link));
+          final anchor = _text(n).replaceAll(RegExp(r'[ \t\r\n]+'), ' ').trim();
+          out.addAll(_inline(n.children, style, link: safe ?? link, linkText: safe != null ? anchor : linkText));
         case 'img':
           final image = _image(n);
           if (image != null) out.add(WidgetSpan(child: image, alignment: PlaceholderAlignment.middle));
@@ -230,10 +234,10 @@ final class _Builder {
           if (_isBlock(n)) {
             // A block inside inline content: its text on its own line.
             out.add(const TextSpan(text: '\n'));
-            out.addAll(_inline(n.children, style, link: link));
+            out.addAll(_inline(n.children, style, link: link, linkText: linkText));
             out.add(const TextSpan(text: '\n'));
           } else {
-            out.addAll(_inline(n.children, style, link: link));
+            out.addAll(_inline(n.children, style, link: link, linkText: linkText));
           }
       }
     }

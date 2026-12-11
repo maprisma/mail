@@ -205,6 +205,23 @@ final class MailApi {
   Future<Map<String, dynamic>> imapMove(String accountId, List<String> ids, String folder) =>
       _map('imap.modify', {'accountId': accountId, 'ids': ids, 'addLabelIds': [folder], 'removeLabelIds': ['INBOX']});
 
+  /// Moves [ids] to the server's Junk/Spam folder (`\Junk`) on an IMAP/Outlook account.
+  /// (omamail's `mail.act spam` omits IMAP/Outlook; `imap.modify` with `SPAM` resolves `\Junk`.)
+  Future<Map<String, dynamic>> imapSpam(String accountId, List<String> ids) =>
+      _map('imap.modify', {'accountId': accountId, 'ids': ids, 'addLabelIds': ['SPAM'], 'removeLabelIds': const <String>[]});
+
+  /// Moves [ids] back to `INBOX` on an IMAP/Outlook account ("Not spam").
+  Future<Map<String, dynamic>> imapNotSpam(String accountId, List<String> ids) =>
+      _map('imap.modify', {'accountId': accountId, 'ids': ids, 'addLabelIds': ['INBOX'], 'removeLabelIds': const <String>[]});
+
+  /// Restores [ids] from Gmail Spam back to INBOX ("Not spam").
+  Future<Map<String, dynamic>> gmailNotSpam(String accountId, List<String> ids) =>
+      _map('gmail.batchModify', {'accountId': accountId, 'ids': ids, 'addLabelIds': ['INBOX'], 'removeLabelIds': ['SPAM']});
+
+  /// Restores [ids] to INBOX on a JMAP account ("Not spam").
+  Future<Map<String, dynamic>> jmapNotSpam(String accountId, List<String> ids) =>
+      _map('jmap.batchModify', {'accountId': accountId, 'ids': ids, 'addLabelIds': ['INBOX'], 'removeLabelIds': const <String>[]});
+
   /// Discovers and checks a JMAP account: {sessionUrl, authScheme, accountId, session, mailboxes}.
   Future<Map<String, dynamic>> jmapVerify({required String address, required String secret, String server = '', String username = '', String authScheme = 'basic'}) =>
       _map('jmap.verify', {

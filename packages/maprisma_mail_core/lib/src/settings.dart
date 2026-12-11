@@ -23,6 +23,14 @@ const settingDefaults = <String, Object?>{
   'ai_accounts': <String, Object?>{},
   'ai_tone': 'mine',
   'ai_debug_log': false,
+  'spam_filter_enabled': true,
+  'spam_sensitivity': 'medium',
+  'spam_action': 'move',
+  'phishing_action': 'move',
+  'spam_trust_server_headers': true,
+  'spam_auto_learn': true,
+  'spam_link_warning': true,
+  'spam_accounts': <String, Object?>{},
 };
 
 /// [SettingsStore.aiAccountSetting] for a settings file that cannot be read.
@@ -61,6 +69,14 @@ final class SettingsStore {
         'ai_accounts' => v is Map && v.length <= 200 && v.entries.every((e) => e.key is String && const {'off', 'local', 'approved', 'helper'}.contains(e.value)),
         'ai_tone' => v is String && const {'mine', 'direct', 'warm', 'formal'}.contains(v),
         'ai_debug_log' => v is bool,
+        'spam_filter_enabled' => v is bool,
+        'spam_sensitivity' => v is String && const {'low', 'medium', 'high'}.contains(v),
+        'spam_action' => v is String && const {'move', 'warn'}.contains(v),
+        'phishing_action' => v is String && const {'move', 'warn'}.contains(v),
+        'spam_trust_server_headers' => v is bool,
+        'spam_auto_learn' => v is bool,
+        'spam_link_warning' => v is bool,
+        'spam_accounts' => v is Map && v.length <= 200 && v.entries.every((e) => e.key is String && e.value is bool),
         // The last Microsoft Application (client) ID (a public client: not a secret).
         'microsoft_client_id' => v is String && (v.isEmpty || RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(v)),
         _ => true,

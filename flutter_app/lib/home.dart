@@ -19,6 +19,7 @@ import 'services.dart';
 import 'settings_page.dart';
 import 'setup_page.dart';
 import 'sidebar.dart';
+import 'spam_widgets.dart';
 import 'window.dart';
 
 /// The window's widths (omamail's DESIGN.md modes): wide shows sidebar, list and reader; medium
@@ -198,12 +199,37 @@ class MailHomeState extends State<MailHome> {
   }
 
   // --- actions -------------------------------------------------------------------------------
-  void openLink(String url) {
+  void openLink(String url, {String anchorText = ''}) {
     if (url.toLowerCase().startsWith('mailto:')) {
       final to = Uri.decodeComponent(url.substring(7).split('?').first);
       unawaited(compose(Draft(accountId: mail.activeId, to: to)));
       return;
     }
+    final cfg = SpamConfig.fromSettings(widget.settings);
+    final warnEnabled = cfg.enabledFor(mail.activeId) && cfg.warnSuspiciousLinks;
+    final readerId = mail.reader?.id;
+    final verdict = readerId == null ? null : mail.spamVerdict(readerId);
+    final inSpam = mail.mailbox == 'spam';
+    if (warnEnabled) {
+      final rawInspection = inspectSingleLink(url, anchorText: anchorText, verdict: verdict);
+      final inspection = inSpam && !rawInspection.fromFlaggedMessage
+          ? LinkInspection(url: rawInspection.url, host: rawInspection.host, anchorText: rawInspection.anchorText, reasons: rawInspection.reasons, fromFlaggedMessage: true)
+          : rawInspection;
+      if (inspection.suspicious) {
+        unawaited(_confirmAndOpenLink(inspection));
+        return;
+      }
+    }
+    _launchUrl(url);
+  }
+
+  Future<void> _confirmAndOpenLink(LinkInspection inspection) async {
+    if (!mounted) return;
+    final ok = await showLinkWarningDialog(context, inspection);
+    if (ok && mounted) _launchUrl(inspection.url);
+  }
+
+  void _launchUrl(String url) {
     final open = widget.openUrl;
     if (open != null) {
       open(url);
@@ -332,6 +358,9 @@ class MailHomeState extends State<MailHome> {
     final index = single == null ? -1 : mail.messages.indexWhere((m) => m.id == single);
     if (index >= 0 && mail.reader?.id != single) mail.setCursor(index);
     final read = mail.readFor(ids), star = mail.starFor(ids);
+    final singleSender = (single != null && index >= 0 && index < mail.messages.length && !mail.messages[index].isSent)
+        ? mail.messages[index].from.email
+        : '';
     // Reply, Forward, Summarise act on the open message: only when [single] is the one that
     // opened (another click, a key or a switch meanwhile wins; nothing is sent to the wrong one).
     final view = mail.view;
@@ -375,6 +404,16 @@ class MailHomeState extends State<MailHome> {
       if (mail.canMove) item('move', Icons.drive_file_move_outlined, tr('Move to…'), 'v', () => unawaited(moveDialog(ids))),
       if (mail.canDo(MailOperation.trash)) item('trash', Icons.delete_outline, tr('Move to the trash'), 'd', () => unawaited(mail.act(MailOperation.trash, ids: ids)), danger: true),
       if (mail.canDo(MailOperation.spam)) item('spam', Icons.report_outlined, tr('Report spam'), null, () => unawaited(mail.act(MailOperation.spam, ids: ids)), danger: true),
+      if (mail.canMarkNotSpam || (single != null && mail.spamVerdict(single)?.isThreat == true))
+        item('not-spam', Icons.verified_user_outlined, tr('Not spam'), null, () => unawaited(mail.markNotSpam(ids: ids))),
+      if (singleSender.isNotEmpty && mail.spamFilter != null) ...[
+        item('trust-sender', Icons.check_circle_outline, tr('Trust sender'), null, () {
+          if (mail.view == view) mail.trustSender(singleSender, messageId: single);
+        }),
+        item('block-sender', Icons.block_outlined, tr('Block sender'), null, () {
+          if (mail.view == view) unawaited(mail.blockSender(singleSender, messageId: single));
+        }, danger: true),
+      ],
       line,
       read == MailOperation.read
           ? item('read', Icons.mark_email_read_outlined, tr('Mark as read'), 'Shift+I', () => unawaited(mail.act(MailOperation.read, ids: ids)))
@@ -1002,6 +1041,7 @@ class MailHomeState extends State<MailHome> {
         mode: mode,
         onMode: (m) => widget.onSetting('reader_mode', m.name),
         onLink: openLink,
+        onLinkTap: (url, anchor) => openLink(url, anchorText: anchor),
         onReply: (k) => unawaited(reply(k)),
         onBack: mail.closeReader,
         onSummarize: ai == null ? null : () => unawaited(summarize()),
