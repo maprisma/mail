@@ -38,6 +38,7 @@ export 'src/spam/bayes_classifier.dart';
 export 'src/spam/content_analyzer.dart';
 export 'src/spam/header_analyzer.dart';
 export 'src/spam/link_analyzer.dart';
+export 'src/spam/phishing_report.dart';
 export 'src/spam/spam_filter.dart';
 export 'src/spam/spam_models.dart';
 export 'src/spam/spam_store.dart';

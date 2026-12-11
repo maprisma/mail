@@ -18,6 +18,7 @@ import 'models.dart';
 import 'notifier.dart';
 import 'rpc/client.dart';
 import 'rpc/wire.dart';
+import 'spam/phishing_report.dart';
 import 'spam/spam_filter.dart';
 import 'spam/spam_models.dart';
 import 'threads.dart';
@@ -1116,6 +1117,58 @@ final class MailController extends Notifier {
     } else {
       notify();
     }
+  }
+
+  /// Prepares external phishing/spam reporting context (accountId, summary, view, verdict, and
+  /// extracted links) for [messageId] without marking the message read.
+  Future<({String accountId, Summary summary, Map<String, dynamic>? view, SpamVerdict? verdict, List<ReportableLink> links})?> preparePhishingReport(
+      String messageId, {String? accountId}) async {
+    final a = accountId == null ? account : accounts.where((x) => x.id == accountId).firstOrNull;
+    if (a == null) return null;
+    final isCurrentAccount = a.id == activeId;
+    final summary = isCurrentAccount
+        ? ((reader?.id == messageId ? reader?.summary : null) ?? messages.where((m) => m.id == messageId).firstOrNull)
+        : null;
+    if (summary == null) return null;
+    Map<String, dynamic>? view;
+    if (isCurrentAccount && reader?.id == messageId && reader!.view.isNotEmpty) {
+      view = reader!.view;
+    } else {
+      try {
+        view = await api.readerOpen(a.id, messageId, requestId: api.requestId('report'));
+      } on Object {
+        view = null;
+      }
+    }
+    final verdict = spamVerdict(messageId, accountId: a.id);
+    final links = extractReportableLinks(summary: summary, view: view, verdict: verdict);
+    return (accountId: a.id, summary: summary, view: view, verdict: verdict, links: links);
+  }
+
+  /// Builds a forward-style phishing report draft for [target] using [accountId] (or the active account).
+  Draft? phishingReportDraft({
+    String? accountId,
+    required Summary summary,
+    Map<String, dynamic>? view,
+    SpamVerdict? verdict,
+    required EmailReportTarget target,
+    bool redactOwnAddress = true,
+    bool includeHeaders = true,
+    bool stripLinkQueries = true,
+  }) {
+    final a = accountId == null ? account : accounts.where((x) => x.id == accountId).firstOrNull;
+    if (a == null) return null;
+    return buildPhishingReportDraft(
+      accountId: a.id,
+      ownEmail: a.email,
+      summary: summary,
+      view: view,
+      verdict: verdict,
+      target: target,
+      redactOwnAddress: redactOwnAddress,
+      includeHeaders: includeHeaders,
+      stripLinkQueries: stripLinkQueries,
+    );
   }
 
   static const _maxAutoScanBatch = 15;

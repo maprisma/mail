@@ -27,6 +27,7 @@ class ReaderView extends StatelessWidget {
     this.showBack = false,
     this.onSummarize,
     this.onAsk,
+    this.onReportPhishing,
     this.aiPanel,
     this.askSheet,
   });
@@ -36,6 +37,9 @@ class ReaderView extends StatelessWidget {
 
   /// Ctrl+J (null: no AI).
   final VoidCallback? onAsk;
+
+  /// Opens the external spam & phishing reporting dialog.
+  final VoidCallback? onReportPhishing;
 
   /// The summary card, shown above the message.
   final Widget? aiPanel;
@@ -142,6 +146,7 @@ class ReaderView extends StatelessWidget {
           onTrustSender: (s != null && !s.isSent && s.from.email.isNotEmpty && mail.spamFilter != null && !matchesSenderRules(s.from.email, mail.spamFilter!.trustedSenders))
               ? () => mail.trustSender(s.from.email, messageId: reader.id)
               : null,
+          onReportPhishing: onReportPhishing,
           onDismiss: !inSpam && verdict != null && mail.spamFilter != null
               ? () => mail.spamFilter!.dismissWarning(mail.activeId, reader.id)
               : null,

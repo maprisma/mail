@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 import 'package:maprisma_ui/settings.dart';
 
@@ -56,6 +57,7 @@ class SpamWarningBanner extends StatelessWidget {
     this.onMoveToSpam,
     this.onNotSpam,
     this.onTrustSender,
+    this.onReportPhishing,
     this.onDismiss,
   });
 
@@ -65,6 +67,7 @@ class SpamWarningBanner extends StatelessWidget {
   final VoidCallback? onMoveToSpam;
   final VoidCallback? onNotSpam;
   final VoidCallback? onTrustSender;
+  final VoidCallback? onReportPhishing;
   final VoidCallback? onDismiss;
 
   @override
@@ -170,6 +173,14 @@ class SpamWarningBanner extends StatelessWidget {
                     onPressed: onTrustSender,
                     child: Text(tr('Trust sender')),
                   ),
+                if (onReportPhishing != null)
+                  TextButton.icon(
+                    key: const ValueKey('banner-report-phishing'),
+                    style: TextButton.styleFrom(visualDensity: VisualDensity.compact),
+                    onPressed: onReportPhishing,
+                    icon: const Icon(Icons.flag_outlined, size: 16),
+                    label: Text(tr('Report phishing…')),
+                  ),
               ],
             ),
           ),
@@ -181,9 +192,14 @@ class SpamWarningBanner extends StatelessWidget {
 }
 
 /// Confirmation dialog shown before opening a suspicious or phishing link in the browser.
-Future<bool> showLinkWarningDialog(BuildContext context, LinkInspection inspection) async {
+Future<bool> showLinkWarningDialog(
+  BuildContext context,
+  LinkInspection inspection, {
+  VoidCallback? onReportLink,
+}) async {
   final scheme = Theme.of(context).colorScheme;
   final text = Theme.of(context).textTheme;
+  var reportRequested = false;
   final ok = await showDialog<bool>(
     context: context,
     builder: (context) => AlertDialog(
@@ -230,6 +246,16 @@ Future<bool> showLinkWarningDialog(BuildContext context, LinkInspection inspecti
         ),
       ),
       actions: [
+        if (onReportLink != null)
+          TextButton.icon(
+            key: const ValueKey('link-warning-report'),
+            onPressed: () {
+              reportRequested = true;
+              Navigator.pop(context, false);
+            },
+            icon: const Icon(Icons.flag_outlined, size: 16),
+            label: Text(tr('Report link…')),
+          ),
         FilledButton(
           key: const ValueKey('link-warning-cancel'),
           onPressed: () => Navigator.pop(context, false),
@@ -244,7 +270,371 @@ Future<bool> showLinkWarningDialog(BuildContext context, LinkInspection inspecti
       ],
     ),
   );
+  if (reportRequested) onReportLink?.call();
   return ok == true;
+}
+
+/// Dialog for reporting phishing links on the web or preparing a privacy-safe report draft.
+Future<void> showReportPhishingDialog(
+  BuildContext context, {
+  required List<ReportableLink> links,
+  String? initialUrl,
+  required void Function(String url) onOpenUrl,
+  required Draft? Function({
+    required EmailReportTarget target,
+    required bool redactOwnAddress,
+    required bool includeHeaders,
+    required bool stripLinkQueries,
+  }) onBuildDraft,
+  required Future<void> Function(Draft draft) onComposeDraft,
+  Future<void> Function(String text)? onCopy,
+}) =>
+    showDialog<void>(
+      context: context,
+      builder: (_) => _ReportPhishingDialog(
+        links: links,
+        initialUrl: initialUrl,
+        onOpenUrl: onOpenUrl,
+        onBuildDraft: onBuildDraft,
+        onComposeDraft: onComposeDraft,
+        onCopy: onCopy ?? (text) => Clipboard.setData(ClipboardData(text: text)),
+      ),
+    );
+
+class _ReportPhishingDialog extends StatefulWidget {
+  const _ReportPhishingDialog({
+    required this.links,
+    this.initialUrl,
+    required this.onOpenUrl,
+    required this.onBuildDraft,
+    required this.onComposeDraft,
+    required this.onCopy,
+  });
+
+  final List<ReportableLink> links;
+  final String? initialUrl;
+  final void Function(String url) onOpenUrl;
+  final Draft? Function({
+    required EmailReportTarget target,
+    required bool redactOwnAddress,
+    required bool includeHeaders,
+    required bool stripLinkQueries,
+  }) onBuildDraft;
+  final Future<void> Function(Draft draft) onComposeDraft;
+  final Future<void> Function(String text) onCopy;
+
+  @override
+  State<_ReportPhishingDialog> createState() => _ReportPhishingDialogState();
+}
+
+class _ReportPhishingDialogState extends State<_ReportPhishingDialog> {
+  late int _selectedLinkIndex;
+  bool _stripQuery = true;
+  EmailReportTarget _target = EmailReportTarget.apwg;
+  bool _redactOwnAddress = true;
+  bool _includeHeaders = true;
+  String _statusText = '';
+
+  @override
+  void initState() {
+    super.initState();
+    _selectedLinkIndex = 0;
+    final initial = widget.initialUrl;
+    if (initial != null && initial.isNotEmpty) {
+      final normInitial = sanitizeReportUrl(initial, stripQuery: false);
+      final idx = widget.links.indexWhere((l) => l.originalUrl == initial || (normInitial.isNotEmpty && l.urlFor(stripQuery: false) == normInitial));
+      if (idx >= 0) _selectedLinkIndex = idx;
+    }
+  }
+
+  static String _serviceLabel(WebReportService service) => switch (service) {
+        WebReportService.googleSafeBrowsing => 'Google Safe Browsing',
+        WebReportService.netcraft => 'Netcraft',
+        WebReportService.microsoftSmartScreen => 'Microsoft SmartScreen',
+        WebReportService.phishReport => 'Phish.report',
+      };
+
+  static String _targetLabel(EmailReportTarget target) => switch (target) {
+        EmailReportTarget.apwg => 'APWG (${target.address})',
+        EmailReportTarget.netcraft => 'Netcraft (${target.address})',
+        EmailReportTarget.verbraucherzentrale => 'Verbraucherzentrale (${target.address})',
+      };
+
+  ReportableLink? get _selectedLink =>
+      widget.links.isEmpty ? null : widget.links[_selectedLinkIndex.clamp(0, widget.links.length - 1)];
+
+  Future<void> _openWebReport(WebReportService service) async {
+    final link = _selectedLink;
+    if (link == null) return;
+    final urlToReport = link.urlFor(stripQuery: _stripQuery);
+    if (urlToReport.isEmpty) return;
+    try {
+      await widget.onCopy(urlToReport);
+    } on Object {
+      // Clipboard may be unavailable on headless/Wayland sessions; still open the portal.
+    }
+    if (!mounted) return;
+    widget.onOpenUrl(service.buildReportUrl(urlToReport));
+    final name = _serviceLabel(service);
+    setState(() {
+      _statusText = service.supportsUrlParam
+          ? trf('Opened {0} and copied the link to the clipboard.', [name])
+          : trf('Opened {0} — paste the copied link into the form.', [name]);
+    });
+  }
+
+  Future<void> _copySelectedUrl() async {
+    final link = _selectedLink;
+    if (link == null) return;
+    final urlToReport = link.urlFor(stripQuery: _stripQuery);
+    if (urlToReport.isEmpty) return;
+    try {
+      await widget.onCopy(urlToReport);
+    } on Object {
+      return;
+    }
+    if (!mounted) return;
+    setState(() => _statusText = tr('Link copied to the clipboard.'));
+  }
+
+  void _prepareDraft() {
+    final draft = widget.onBuildDraft(
+      target: _target,
+      redactOwnAddress: _redactOwnAddress,
+      includeHeaders: _includeHeaders,
+      stripLinkQueries: _stripQuery,
+    );
+    Navigator.pop(context);
+    if (draft != null) unawaited(widget.onComposeDraft(draft));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    final selected = _selectedLink;
+    final previewUrl = selected?.urlFor(stripQuery: _stripQuery) ?? '';
+
+    return AlertDialog(
+      key: const ValueKey('report-phishing-dialog'),
+      title: Row(
+        children: [
+          Icon(Icons.flag_outlined, color: scheme.error, size: 22),
+          const SizedBox(width: AppSpace.sm),
+          Expanded(child: Text(tr('Report spam or phishing'))),
+        ],
+      ),
+      content: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 560),
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                tr('Nothing is sent automatically. Choose whether to report a phishing link on the web or open a reviewable report draft.'),
+                style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: AppSpace.md),
+              Text(tr('Report a link on the web'), style: text.titleSmall),
+              const SizedBox(height: AppSpace.xs),
+              if (widget.links.isEmpty)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: AppSpace.xs),
+                  child: Text(
+                    tr('No web links were found in this message.'),
+                    style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+                )
+              else ...[
+                if (widget.links.length > 1)
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxHeight: 150),
+                    child: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          for (var i = 0; i < widget.links.length; i++)
+                            Semantics(
+                              inMutuallyExclusiveGroup: true,
+                              selected: i == _selectedLinkIndex,
+                              button: true,
+                              child: InkWell(
+                                key: ValueKey('report-link-$i'),
+                                onTap: () => setState(() {
+                                  _selectedLinkIndex = i;
+                                  _statusText = '';
+                                }),
+                                borderRadius: BorderRadius.circular(cornerSizes(context).small),
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(horizontal: AppSpace.xs, vertical: 4),
+                                  child: Row(
+                                    children: [
+                                      Icon(
+                                        i == _selectedLinkIndex ? Icons.radio_button_checked : Icons.radio_button_unchecked,
+                                        size: 18,
+                                        color: i == _selectedLinkIndex ? scheme.primary : scheme.onSurfaceVariant,
+                                      ),
+                                      const SizedBox(width: AppSpace.sm),
+                                      Expanded(
+                                        child: Text(
+                                          widget.links[i].urlFor(stripQuery: _stripQuery),
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: text.bodySmall?.copyWith(fontFamily: monoFont(context)),
+                                        ),
+                                      ),
+                                      if (widget.links[i].suspicious) ...[
+                                        const SizedBox(width: AppSpace.xs),
+                                        Container(
+                                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                                          decoration: BoxDecoration(
+                                            color: scheme.error.withValues(alpha: .14),
+                                            borderRadius: BorderRadius.circular(cornerSizes(context).small),
+                                          ),
+                                          child: Text(
+                                            tr('Suspicious'),
+                                            style: text.labelSmall?.copyWith(color: scheme.error, fontWeight: FontWeight.w600),
+                                          ),
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: AppSpace.xs),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm, vertical: AppSpace.xs),
+                  decoration: BoxDecoration(
+                    color: scheme.surfaceContainerHighest,
+                    borderRadius: BorderRadius.circular(cornerSizes(context).control),
+                  ),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: SelectableText(
+                          previewUrl,
+                          key: const ValueKey('report-url-preview'),
+                          style: text.bodySmall?.copyWith(fontFamily: monoFont(context)),
+                        ),
+                      ),
+                      IconButton(
+                        key: const ValueKey('report-copy-url'),
+                        tooltip: tr('Copy'),
+                        visualDensity: VisualDensity.compact,
+                        iconSize: 18,
+                        onPressed: () => unawaited(_copySelectedUrl()),
+                        icon: const Icon(Icons.copy_outlined),
+                      ),
+                    ],
+                  ),
+                ),
+                CheckboxListTile(
+                  key: const ValueKey('report-strip-query'),
+                  value: _stripQuery,
+                  onChanged: (v) => setState(() {
+                    _stripQuery = v ?? true;
+                    _statusText = '';
+                  }),
+                  controlAffinity: ListTileControlAffinity.leading,
+                  contentPadding: EdgeInsets.zero,
+                  dense: true,
+                  title: Text(tr('Remove URL query parameters (hides tracking tokens)'), style: text.bodySmall),
+                ),
+                Wrap(
+                  spacing: AppSpace.sm,
+                  runSpacing: AppSpace.xs,
+                  children: [
+                    for (final service in WebReportService.values)
+                      OutlinedButton.icon(
+                        key: ValueKey('report-web-${service.name}'),
+                        style: OutlinedButton.styleFrom(visualDensity: VisualDensity.compact),
+                        onPressed: () => unawaited(_openWebReport(service)),
+                        icon: const Icon(Icons.open_in_new, size: 15),
+                        label: Text(_serviceLabel(service)),
+                      ),
+                  ],
+                ),
+                if (_statusText.isNotEmpty) ...[
+                  const SizedBox(height: AppSpace.xs),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text(
+                      _statusText,
+                      key: const ValueKey('report-web-status'),
+                      style: text.bodySmall?.copyWith(color: scheme.primary),
+                    ),
+                  ),
+                ],
+              ],
+              const Divider(height: AppSpace.lg),
+              Text(tr('Forward report by e-mail'), style: text.titleSmall),
+              const SizedBox(height: AppSpace.xs),
+              Text(
+                tr('Opens a draft in the composer so you can review or edit it before sending. Attachments are not included.'),
+                style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+              const SizedBox(height: AppSpace.sm),
+              Wrap(
+                spacing: AppSpace.sm,
+                runSpacing: AppSpace.xs,
+                children: [
+                  for (final target in EmailReportTarget.values)
+                    ChoiceChip(
+                      key: ValueKey('report-target-${target.name}'),
+                      label: Text(_targetLabel(target)),
+                      selected: _target == target,
+                      onSelected: (_) => setState(() => _target = target),
+                    ),
+                ],
+              ),
+              const SizedBox(height: AppSpace.xs),
+              CheckboxListTile(
+                key: const ValueKey('report-redact-own'),
+                value: _redactOwnAddress,
+                onChanged: (v) => setState(() => _redactOwnAddress = v ?? true),
+                controlAffinity: ListTileControlAffinity.leading,
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(tr('Redact my e-mail address'), style: text.bodySmall),
+              ),
+              CheckboxListTile(
+                key: const ValueKey('report-include-headers'),
+                value: _includeHeaders,
+                onChanged: (v) => setState(() => _includeHeaders = v ?? true),
+                controlAffinity: ListTileControlAffinity.leading,
+                contentPadding: EdgeInsets.zero,
+                dense: true,
+                title: Text(tr('Include mail headers (helps investigation)'), style: text.bodySmall),
+              ),
+              const SizedBox(height: AppSpace.xs),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: FilledButton.tonalIcon(
+                  key: const ValueKey('report-create-draft'),
+                  onPressed: _prepareDraft,
+                  icon: const Icon(Icons.forward_to_inbox_outlined, size: 18),
+                  label: Text(tr('Prepare report draft')),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+      actions: [
+        TextButton(
+          key: const ValueKey('report-dialog-close'),
+          onPressed: () => Navigator.pop(context),
+          child: Text(tr('Close')),
+        ),
+      ],
+    );
+  }
 }
 
 /// Dialog for managing trusted or blocked email addresses and `@domain` entries.

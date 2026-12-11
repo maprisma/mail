@@ -223,10 +223,74 @@ class MailHomeState extends State<MailHome> {
     _launchUrl(url);
   }
 
+  bool _reportingPhishing = false;
+
   Future<void> _confirmAndOpenLink(LinkInspection inspection) async {
     if (!mounted) return;
-    final ok = await showLinkWarningDialog(context, inspection);
+    final readerId = mail.reader?.id;
+    final accountId = mail.activeId;
+    final canReportUrl = readerId != null && sanitizeReportUrl(inspection.url, stripQuery: false).isNotEmpty;
+    final ok = await showLinkWarningDialog(
+      context,
+      inspection,
+      onReportLink: canReportUrl
+          ? () => unawaited(reportPhishing(readerId, accountId: accountId, initialUrl: inspection.url))
+          : null,
+    );
     if (ok && mounted) _launchUrl(inspection.url);
+  }
+
+  /// Opens the external spam & phishing reporting dialog (web URL portals + reviewable forward draft).
+  Future<void> reportPhishing(String messageId, {String? accountId, String? initialUrl}) async {
+    if (_reportingPhishing) return;
+    final targetAccountId = accountId ?? mail.activeId;
+    _reportingPhishing = true;
+    try {
+      final prep = await mail.preparePhishingReport(messageId, accountId: targetAccountId);
+      if (!mounted || mail.activeId != targetAccountId || prep == null) return;
+      final links = List<ReportableLink>.of(prep.links);
+      if (initialUrl != null && initialUrl.isNotEmpty) {
+        final normInitial = sanitizeReportUrl(initialUrl, stripQuery: false);
+        if (normInitial.isNotEmpty &&
+            !links.any((l) => l.originalUrl == initialUrl || l.urlFor(stripQuery: false) == normInitial)) {
+          final inspection = inspectSingleLink(initialUrl, verdict: prep.verdict);
+          links.insert(
+            0,
+            ReportableLink(
+              originalUrl: initialUrl,
+              sanitizedUrl: sanitizeReportUrl(initialUrl, stripQuery: true),
+              host: inspection.host,
+              reasons: inspection.reasons,
+            ),
+          );
+        }
+      }
+      await showReportPhishingDialog(
+        context,
+        links: links,
+        initialUrl: initialUrl,
+        onOpenUrl: _launchUrl,
+        onBuildDraft: ({
+          required target,
+          required redactOwnAddress,
+          required includeHeaders,
+          required stripLinkQueries,
+        }) =>
+            mail.phishingReportDraft(
+          accountId: prep.accountId,
+          summary: prep.summary,
+          view: prep.view,
+          verdict: prep.verdict,
+          target: target,
+          redactOwnAddress: redactOwnAddress,
+          includeHeaders: includeHeaders,
+          stripLinkQueries: stripLinkQueries,
+        ),
+        onComposeDraft: (draft) => compose(draft),
+      );
+    } finally {
+      _reportingPhishing = false;
+    }
   }
 
   void _launchUrl(String url) {
@@ -358,9 +422,8 @@ class MailHomeState extends State<MailHome> {
     final index = single == null ? -1 : mail.messages.indexWhere((m) => m.id == single);
     if (index >= 0 && mail.reader?.id != single) mail.setCursor(index);
     final read = mail.readFor(ids), star = mail.starFor(ids);
-    final singleSender = (single != null && index >= 0 && index < mail.messages.length && !mail.messages[index].isSent)
-        ? mail.messages[index].from.email
-        : '';
+    final singleSummary = (single != null && index >= 0 && index < mail.messages.length) ? mail.messages[index] : null;
+    final singleSender = (singleSummary != null && !singleSummary.isSent) ? singleSummary.from.email : '';
     // Reply, Forward, Summarise act on the open message: only when [single] is the one that
     // opened (another click, a key or a switch meanwhile wins; nothing is sent to the wrong one).
     final view = mail.view;
@@ -404,6 +467,10 @@ class MailHomeState extends State<MailHome> {
       if (mail.canMove) item('move', Icons.drive_file_move_outlined, tr('Move to…'), 'v', () => unawaited(moveDialog(ids))),
       if (mail.canDo(MailOperation.trash)) item('trash', Icons.delete_outline, tr('Move to the trash'), 'd', () => unawaited(mail.act(MailOperation.trash, ids: ids)), danger: true),
       if (mail.canDo(MailOperation.spam)) item('spam', Icons.report_outlined, tr('Report spam'), null, () => unawaited(mail.act(MailOperation.spam, ids: ids)), danger: true),
+      if (single != null && mail.mailbox != 'sent' && mail.mailbox != 'drafts' && !(singleSummary?.isSent == true || singleSummary?.isDraft == true))
+        item('report-phishing', Icons.flag_outlined, tr('Report phishing…'), null, () {
+          if (mail.view == view) unawaited(reportPhishing(single));
+        }),
       if (mail.canMarkNotSpam || (single != null && mail.spamVerdict(single)?.isThreat == true))
         item('not-spam', Icons.verified_user_outlined, tr('Not spam'), null, () => unawaited(mail.markNotSpam(ids: ids))),
       if (singleSender.isNotEmpty && mail.spamFilter != null) ...[
@@ -1046,6 +1113,7 @@ class MailHomeState extends State<MailHome> {
         onBack: mail.closeReader,
         onSummarize: ai == null ? null : () => unawaited(summarize()),
         onAsk: ai == null ? null : toggleAsk,
+        onReportPhishing: (r.summary?.isSent == true || r.summary?.isDraft == true) ? null : () => unawaited(reportPhishing(r.id)),
         aiPanel: _summaryCard(),
         askSheet: _askSheet(scope: AskScope.thread),
         scroll: readerScroll,
