@@ -335,12 +335,114 @@ List<String> expandDesktopExec(String exec, String filePath) {
 }
 
 /// Launches [app] with [filePath] detached, without invoking a shell.
-Future<void> launchAttachmentApp(String filePath, AttachmentApp app) async {
+Future<void> launchAttachmentApp(
+  String filePath,
+  AttachmentApp app, {
+  Map<String, String>? environment,
+}) async {
   final argv = expandDesktopExec(app.exec, filePath);
   if (argv.isEmpty) {
     throw ProcessException(app.exec, [filePath], 'Empty application command');
   }
-  await Process.start(argv.first, argv.sublist(1), mode: ProcessStartMode.detached);
+  final env = cleanLaunchEnvironment(environment ?? Platform.environment);
+  final executable = resolveAttachmentExecutable(argv.first, environment: env);
+  await Process.start(
+    executable,
+    argv.sublist(1),
+    environment: env,
+    mode: ProcessStartMode.detached,
+  );
+}
+
+/// Builds a clean child environment for launching an external app (strips AppImage vars from
+/// Maprisma Mail itself so launching another AppImage never collides with our own APPDIR).
+Map<String, String> cleanLaunchEnvironment(Map<String, String> base) {
+  final env = Map<String, String>.from(base);
+  final appDir = env.remove('APPDIR');
+  env.remove('APPIMAGE');
+  env.remove('ARGV0');
+  env.remove('OWD');
+  if (appDir != null && appDir.isNotEmpty) {
+    final ld = env['LD_LIBRARY_PATH'];
+    if (ld != null && ld.contains(appDir)) {
+      final kept = ld.split(':').where((s) => s.isNotEmpty && !s.startsWith(appDir)).toList();
+      if (kept.isEmpty) {
+        env.remove('LD_LIBRARY_PATH');
+      } else {
+        env['LD_LIBRARY_PATH'] = kept.join(':');
+      }
+    }
+  }
+  final home = env['HOME'] ?? '';
+  if (home.isNotEmpty) {
+    final localBin = p.join(home, '.local', 'bin');
+    final currentPath = env['PATH'] ?? '';
+    final parts = currentPath.split(':').where((s) => s.isNotEmpty).toList();
+    if (!parts.contains(localBin)) {
+      parts.insert(0, localBin);
+      env['PATH'] = parts.join(':');
+    }
+  }
+  return env;
+}
+
+/// Derives a clean application name from an AppImage filename
+/// (e.g. `pdfcraft-0.23.2-linux-x86_64.AppImage` → `pdfcraft`).
+String appImageDisplayName(String filename) {
+  var base = filename.replaceFirst(RegExp(r'\.appimage$', caseSensitive: false), '');
+  base = base.replaceFirst(
+    RegExp(r'[-_](?:v?\d+(?:\.\d+)+.*|linux.*|x86_64|amd64|aarch64|arm64)$', caseSensitive: false),
+    '',
+  );
+  return base.isEmpty ? filename : base;
+}
+
+bool _isExecutableFile(File file) {
+  try {
+    final stat = file.statSync();
+    return stat.type == FileSystemEntityType.file && (stat.mode & 0x49) != 0;
+  } on FileSystemException {
+    return false;
+  }
+}
+
+/// Resolves a bare command name (such as `pdfcraft`) against `PATH`, falling back to matching
+/// executable AppImages in `$HOME/Applications`.
+String resolveAttachmentExecutable(
+  String command, {
+  Map<String, String>? environment,
+  List<String>? appImageDirs,
+}) {
+  if (command.isEmpty || command.contains('/')) return command;
+  final env = environment ?? Platform.environment;
+  final pathEnv = env['PATH'] ?? '';
+  for (final dir in pathEnv.split(':')) {
+    if (dir.isEmpty) continue;
+    final candidate = File(p.join(dir, command));
+    if (_isExecutableFile(candidate)) return command;
+  }
+  final wanted = command.toLowerCase();
+  final dirs = appImageDirs ?? _defaultAppImageDirs(env);
+  for (final dirPath in dirs) {
+    final dir = Directory(dirPath);
+    if (!dir.existsSync()) continue;
+    List<FileSystemEntity> entries;
+    try {
+      entries = dir.listSync(followLinks: true);
+    } on FileSystemException {
+      continue;
+    }
+    for (final entry in entries) {
+      if (entry is! File) continue;
+      final base = p.basename(entry.path);
+      if (!base.toLowerCase().endsWith('.appimage')) continue;
+      if (!_isExecutableFile(entry)) continue;
+      if (appImageDisplayName(base).toLowerCase() == wanted) {
+        return entry.path;
+      }
+    }
+  }
+  return command;
 }
 
 /// Parses a single `.desktop` file's `[Desktop Entry]` section.
@@ -401,13 +503,17 @@ AttachmentApp? parseDesktopEntry(String id, String content) {
   return app.isValid ? app : null;
 }
 
-/// Discovers installed desktop applications from standard XDG application directories.
+/// Discovers installed desktop applications from standard XDG application directories
+/// and executable AppImages in `~/Applications`.
 Future<List<AttachmentApp>> discoverDesktopApps({
   Map<String, String>? environment,
   List<String>? directories,
+  List<String>? appImageDirs,
 }) async {
-  final dirs = directories ?? _xdgApplicationDirs(environment ?? Platform.environment);
+  final env = environment ?? Platform.environment;
+  final dirs = directories ?? _xdgApplicationDirs(env);
   final seenIds = <String>{};
+  final seenExecPaths = <String>{};
   final apps = <AttachmentApp>[];
 
   for (final dirPath in dirs) {
@@ -430,12 +536,57 @@ Future<List<AttachmentApp>> discoverDesktopApps({
         continue;
       }
       final app = parseDesktopEntry(id, content);
-      if (app != null) apps.add(app);
+      if (app != null) {
+        apps.add(app);
+        final tokens = _tokenizeExec(app.exec);
+        if (tokens.isNotEmpty) seenExecPaths.add(tokens.first);
+      }
+    }
+  }
+
+  final aiDirs = appImageDirs ?? (directories != null ? const <String>[] : _defaultAppImageDirs(env));
+  for (final dirPath in aiDirs) {
+    final dir = Directory(dirPath);
+    if (!dir.existsSync()) continue;
+    List<FileSystemEntity> entries;
+    try {
+      entries = dir.listSync(followLinks: true);
+    } on FileSystemException {
+      continue;
+    }
+    for (final entry in entries) {
+      if (entry is! File) continue;
+      final base = p.basename(entry.path);
+      final lower = base.toLowerCase();
+      if (!lower.endsWith('.appimage')) continue;
+      if (lower.startsWith('appimagetool')) continue;
+      if (!_isExecutableFile(entry)) continue;
+      if (seenExecPaths.contains(entry.path)) continue;
+      final id = 'appimage:$base';
+      if (!seenIds.add(id)) continue;
+      final name = appImageDisplayName(base);
+      final exec = entry.path.contains(' ') ? '"${entry.path}"' : entry.path;
+      final mimeHints = <String>{
+        if (name.toLowerCase().contains('pdf')) 'application/pdf',
+      };
+      final app = AttachmentApp(
+        id: id,
+        name: name,
+        exec: exec,
+        mimeTypes: mimeHints,
+      );
+      if (app.isValid) apps.add(app);
     }
   }
 
   apps.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
   return apps;
+}
+
+List<String> _defaultAppImageDirs(Map<String, String> env) {
+  final home = env['HOME'] ?? '';
+  if (home.isEmpty) return const [];
+  return [p.join(home, 'Applications')];
 }
 
 List<String> _xdgApplicationDirs(Map<String, String> env) {

@@ -90,6 +90,48 @@ MimeType=image/*;
       expect(viewer.matchesType('image/png'), isTrue);
       expect(viewer.matchesType('application/pdf'), isFalse);
     });
+
+    test('discovers executable AppImages, skips appimagetool and non-executable files, and resolves bare names', () async {
+      final dir = Directory.systemTemp.createTempSync('mail-appimage-test-');
+      addTearDown(() => dir.deleteSync(recursive: true));
+      final aiDir = Directory(p.join(dir.path, 'Applications'))..createSync();
+
+      final pdfcraft = File(p.join(aiDir.path, 'pdfcraft-0.23.2-linux-x86_64.AppImage'))..writeAsStringSync('#!/bin/sh\n');
+      final tool = File(p.join(aiDir.path, 'appimagetool-1.9.1-x86_64.AppImage'))..writeAsStringSync('#!/bin/sh\n');
+      final notExec = File(p.join(aiDir.path, 'other-1.0.AppImage'))..writeAsStringSync('data');
+      Process.runSync('chmod', ['+x', pdfcraft.path, tool.path]);
+      Process.runSync('chmod', ['-x', notExec.path]);
+
+      expect(appImageDisplayName('pdfcraft-0.23.2-linux-x86_64.AppImage'), 'pdfcraft');
+      expect(appImageDisplayName('TaskManagerOG-1.1.1-x86_64.AppImage'), 'TaskManagerOG');
+
+      final apps = await discoverDesktopApps(directories: const [], appImageDirs: [aiDir.path]);
+      expect(apps, hasLength(1));
+      expect(apps.single.name, 'pdfcraft');
+      expect(apps.single.exec, pdfcraft.path);
+      expect(apps.single.matchesType('application/pdf'), isTrue);
+
+      final resolved = resolveAttachmentExecutable(
+        'pdfcraft',
+        environment: const {'PATH': ''},
+        appImageDirs: [aiDir.path],
+      );
+      expect(resolved, pdfcraft.path);
+
+      final cleaned = cleanLaunchEnvironment({
+        'HOME': '/home/uwe',
+        'PATH': '/usr/bin',
+        'APPIMAGE': '/tmp/mail.AppImage',
+        'APPDIR': '/tmp/.mount_mail',
+        'ARGV0': 'maprisma-mail',
+        'OWD': '/home/uwe',
+        'LD_LIBRARY_PATH': '/tmp/.mount_mail/usr/lib:/usr/lib',
+      });
+      expect(cleaned.containsKey('APPIMAGE'), isFalse);
+      expect(cleaned.containsKey('APPDIR'), isFalse);
+      expect(cleaned['LD_LIBRARY_PATH'], '/usr/lib');
+      expect(cleaned['PATH'], '/home/uwe/.local/bin:/usr/bin');
+    });
   });
 
   group('SettingsStore attachment_apps', () {
