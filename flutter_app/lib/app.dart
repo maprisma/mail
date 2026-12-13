@@ -341,5 +341,5 @@ String _installedAppVersion() {
   } on Object {
     // Fall back to compile-time fallback below.
   }
-  return '0.11.2';
+  return '0.11.3';
 }
