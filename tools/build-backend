@@ -17,23 +17,41 @@ want=$(tr -d '[:space:]' < "$root/backend-version")
 check_only=0
 if [[ ${1:-} == --check ]]; then check_only=1; shift; fi
 bundle=${1:-}
-[[ -f $src/Cargo.toml ]] || { echo "no omamail source in $src (set OMAMAIL_SRC)" >&2; exit 1; }
-have=$(sed -n 's/^version = "\(.*\)"/\1/p' "$src/Cargo.toml" | head -1)
-[[ $have == "$want" ]] || { echo "omamail source is $have, Maprisma Mail pins $want" >&2; exit 1; }
-if [[ -d $src/.git ]] && [[ -n $(git -C "$src" status --porcelain --untracked-files=no) ]]; then
-  echo "warning: $src has local changes; Maprisma Mail ships omamail unchanged" >&2
-fi
 out="$root/build/backend"
 bin="$root/build/backend-target/release/omamail"
-if (( ! check_only )); then
-  (cd "$src" && CARGO_TARGET_DIR="$root/build/backend-target" \
-    cargo build --locked --release --no-default-features --features standalone --bin omamail)
+reuse_bin=""
+reuse_license=""
+if [[ -f $src/Cargo.toml ]]; then
+  have=$(sed -n 's/^version = "\(.*\)"/\1/p' "$src/Cargo.toml" | head -1)
+  [[ $have == "$want" ]] || { echo "omamail source is $have, Maprisma Mail pins $want" >&2; exit 1; }
+  if [[ -d $src/.git ]] && [[ -n $(git -C "$src" status --porcelain --untracked-files=no) ]]; then
+    echo "warning: $src has local changes; Maprisma Mail ships omamail unchanged" >&2
+  fi
+  if (( ! check_only )); then
+    (cd "$src" && CARGO_TARGET_DIR="$root/build/backend-target" \
+      cargo build --locked --release --no-default-features --features standalone --bin omamail)
+  fi
+  [[ -x $bin ]] || { echo "no backend built at $bin" >&2; exit 1; }
+  reuse_bin="$bin"
+  reuse_license="$src/LICENSE"
+elif [[ -x $out/omamail && -f $out/omamail-LICENSE ]]; then
+  reuse_bin="$out/omamail"
+  reuse_license="$out/omamail-LICENSE"
+elif [[ -x $HOME/.local/lib/maprisma-mail/bin/omamail && -f $HOME/.local/lib/maprisma-mail/share/maprisma-mail/omamail-LICENSE ]]; then
+  reuse_bin="$HOME/.local/lib/maprisma-mail/bin/omamail"
+  reuse_license="$HOME/.local/lib/maprisma-mail/share/maprisma-mail/omamail-LICENSE"
+else
+  echo "no omamail source in $src (set OMAMAIL_SRC) and no prebuilt omamail $want found" >&2
+  exit 1
 fi
-[[ -x $bin ]] || { echo "no backend built at $bin" >&2; exit 1; }
 mkdir -p "$out"
-install -m755 "$bin" "$out/omamail.tmp"
-mv -f "$out/omamail.tmp" "$out/omamail"
-install -m644 "$src/LICENSE" "$out/omamail-LICENSE"
+if [[ $reuse_bin != "$out/omamail" ]]; then
+  install -m755 "$reuse_bin" "$out/omamail.tmp"
+  mv -f "$out/omamail.tmp" "$out/omamail"
+fi
+if [[ $reuse_license != "$out/omamail-LICENSE" ]]; then
+  install -m644 "$reuse_license" "$out/omamail-LICENSE"
+fi
 # The handshake, in an empty home: nothing of the user's is read.
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
