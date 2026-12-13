@@ -14,6 +14,7 @@ import 'dart:io';
 import 'dart:math';
 
 import 'api.dart';
+import 'attachment_apps.dart';
 import 'models.dart';
 import 'notifier.dart';
 import 'rpc/client.dart';
@@ -81,7 +82,10 @@ final class MailController extends Notifier {
     this.actionDelay = Duration.zero,
     this.spamFilter,
     Future<void> Function(String path)? openExternal,
-  }) : openExternal = openExternal ?? _xdgOpen {
+    Future<void> Function(String path, AttachmentApp app)? openWithApp,
+    this.attachmentAppFor,
+  }) : openExternal = openExternal ?? _xdgOpen,
+       openWithApp = openWithApp ?? launchAttachmentApp {
     _subscriptions.add(notifications.listen(_onNotification));
     if (backendRestarted != null) {
       _subscriptions.add(backendRestarted.listen((_) => unawaited(_afterRestart())));
@@ -116,6 +120,12 @@ final class MailController extends Notifier {
 
   /// Hands a stored attachment to the desktop's app for its type (tests record it instead).
   final Future<void> Function(String path) openExternal;
+
+  /// Hands a stored attachment to a specific user-chosen app (tests record it instead).
+  final Future<void> Function(String path, AttachmentApp app) openWithApp;
+
+  /// Looks up a saved app association for an attachment type key (e.g. `application/pdf`).
+  final AttachmentApp? Function(String typeKey)? attachmentAppFor;
 
   static Future<void> _xdgOpen(String path) async {
     await Process.start('xdg-open', [path], mode: ProcessStartMode.detached);
@@ -1467,9 +1477,14 @@ final class MailController extends Notifier {
 
   // --- attachments ----------------------------------------------------------------------------
   /// The open message's attachment [file] (an entry of [ReaderState.attachments]) opened with the
-  /// desktop's app for it. omamail refuses to open active content (web pages, scripts, programs):
-  /// Save still works for those. The stored path, or null.
+  /// user's saved app for its type, or the desktop's default app. omamail refuses to open active
+  /// content (web pages, scripts, programs): Save still works for those. The stored path, or null.
   Future<String?> openAttachment(Map<String, dynamic> file) => _keepAttachment(file, open: true);
+
+  /// Opens [file] with [app] (or the desktop's default app when [app] is null), ignoring any
+  /// saved association for this one open.
+  Future<String?> openAttachmentWith(Map<String, dynamic> file, AttachmentApp? app) =>
+      _keepAttachment(file, open: true, explicitApp: true, app: app);
 
   /// [file] saved into Downloads (a taken name gets a number, nothing is overwritten).
   Future<String?> saveAttachment(Map<String, dynamic> file) => _keepAttachment(file, open: false);
@@ -1481,7 +1496,13 @@ final class MailController extends Notifier {
 
   static String attachmentKey(String messageId, Map<String, dynamic> file) => '$messageId/${asText(file['attachmentId'])}';
 
-  Future<String?> _keepAttachment(Map<String, dynamic> file, {required bool open, String? to}) async {
+  Future<String?> _keepAttachment(
+    Map<String, dynamic> file, {
+    required bool open,
+    String? to,
+    bool explicitApp = false,
+    AttachmentApp? app,
+  }) async {
     final a = account;
     final r = reader;
     final name = _nameOf(file);
@@ -1502,7 +1523,12 @@ final class MailController extends Notifier {
       }
       final path = await api.attachmentStore(name, data, open: open);
       if (open) {
-        await openExternal(path);
+        final chosen = explicitApp ? app : attachmentAppFor?.call(attachmentTypeKeyOf(file));
+        if (chosen != null) {
+          await openWithApp(path, chosen);
+        } else {
+          await openExternal(path);
+        }
         tell('attachment_opening', [name]);
       } else {
         final at = path.lastIndexOf('/');

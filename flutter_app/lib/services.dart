@@ -20,10 +20,14 @@ final class MailServices {
     this.spamFilter,
     this.stateHome = '',
     this.openUrl,
-  });
+    Future<List<AttachmentApp>> Function()? discoverApps,
+  }) : discoverApps = discoverApps ?? discoverDesktopApps;
 
   /// Opens a link in the browser (null: xdg-open; tests record it).
   final void Function(String url)? openUrl;
+
+  /// Lists installed desktop applications for the "Open with…" chooser (tests inject a list).
+  final Future<List<AttachmentApp>> Function() discoverApps;
 
   /// Mail's AI (null: no AI in this window, e.g. tests that don't need it).
   final MailAi? ai;
@@ -77,6 +81,7 @@ final class MailServices {
       // Archive, trash, spam and move wait this long for Undo (z, the snackbar).
       actionDelay: const Duration(seconds: 5),
       spamFilter: spamFilter,
+      attachmentAppFor: (type) => attachmentAppsFromSettings(store.read())[type],
     );
     if (!state.ready) {
       mail.started = true;

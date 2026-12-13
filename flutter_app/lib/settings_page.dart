@@ -8,6 +8,7 @@ import 'package:maprisma_ui/update.dart';
 
 import 'ai_widgets.dart';
 import 'app_look.dart';
+import 'attachments.dart';
 import 'labels.dart';
 import 'services.dart';
 import 'skin.dart';
@@ -163,6 +164,7 @@ class MailSettingsPage extends StatelessWidget {
                   ),
                 ],
               ),
+              _attachmentsSection(context),
               SpamSettingsSection(
                 mail: mail,
                 settings: settings,
@@ -215,6 +217,71 @@ class MailSettingsPage extends StatelessWidget {
             ],
           ),
         ),
+      ],
+    );
+  }
+
+  Widget _attachmentsSection(BuildContext context) {
+    final apps = attachmentAppsFromSettings(settings);
+    final sortedKeys = apps.keys.toList()..sort();
+    final scheme = Theme.of(context).colorScheme;
+    void save(String typeKey, AttachmentApp? app) {
+      final next = Map<String, AttachmentApp>.from(apps);
+      if (app == null) {
+        next.remove(typeKey);
+      } else {
+        next[typeKey] = app;
+      }
+      onSetting('attachment_apps', attachmentAppsToSettings(next));
+    }
+
+    Future<void> change(String typeKey, AttachmentApp current) async {
+      final choice = await showAttachmentAppDialog(
+        context,
+        typeKey: typeKey,
+        current: current,
+        discoverApps: services.discoverApps,
+        saveOnly: true,
+      );
+      if (choice == null) return;
+      save(typeKey, choice.app);
+    }
+
+    return SettingsSection(
+      title: tr('Attachments'),
+      note: tr('Choose which app opens each attachment file type. You can also set this from any attachment\'s menu via Open with….'),
+      children: [
+        if (sortedKeys.isEmpty)
+          SettingsItem(
+            key: const ValueKey('settings-attachment-apps-empty'),
+            leading: Icon(Icons.attach_file, size: 20, color: scheme.onSurfaceVariant),
+            title: tr('Using desktop defaults for all file types'),
+            description: tr('Open an attachment\'s menu and choose Open with… to pick a different app for that type.'),
+          )
+        else
+          for (final typeKey in sortedKeys)
+            SettingsItem(
+              key: ValueKey('settings-attachment-app-$typeKey'),
+              leading: Icon(fileIcon('', typeKey), size: 20, color: scheme.onSurfaceVariant),
+              title: typeKey,
+              description: '${apps[typeKey]!.name} · ${apps[typeKey]!.exec}',
+              trailing: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextButton(
+                    key: ValueKey('settings-attachment-app-change-$typeKey'),
+                    onPressed: () => unawaited(change(typeKey, apps[typeKey]!)),
+                    child: Text(tr('Change…')),
+                  ),
+                  IconButton(
+                    key: ValueKey('settings-attachment-app-reset-$typeKey'),
+                    tooltip: tr('Reset to system default'),
+                    onPressed: () => save(typeKey, null),
+                    icon: const Icon(Icons.close, size: 18),
+                  ),
+                ],
+              ),
+            ),
       ],
     );
   }

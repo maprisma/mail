@@ -30,6 +30,9 @@ class ReaderView extends StatelessWidget {
     this.onReportPhishing,
     this.aiPanel,
     this.askSheet,
+    this.attachmentApps = const {},
+    this.onSaveAttachmentApp,
+    this.discoverApps,
   });
 
   /// Shift+S (null: no AI).
@@ -56,6 +59,9 @@ class ReaderView extends StatelessWidget {
   final VoidCallback onBack;
   final ScrollController? scroll;
   final bool showBack;
+  final Map<String, AttachmentApp> attachmentApps;
+  final void Function(String typeKey, AttachmentApp? app)? onSaveAttachmentApp;
+  final Future<List<AttachmentApp>> Function()? discoverApps;
 
   @override
   Widget build(BuildContext context) {
@@ -205,7 +211,13 @@ class ReaderView extends StatelessWidget {
                     body,
                     if (attachments.isNotEmpty) ...[
                       const SizedBox(height: AppSpace.md),
-                      ReaderAttachments(mail: mail, reader: reader),
+                      ReaderAttachments(
+                        mail: mail,
+                        reader: reader,
+                        attachmentApps: attachmentApps,
+                        onSaveAttachmentApp: onSaveAttachmentApp,
+                        discoverApps: discoverApps,
+                      ),
                     ],
                   ],
                 ),

@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MissingPluginException;
@@ -9,6 +11,7 @@ import 'package:maprisma_ui/screenshot.dart';
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart';
 import 'package:maprisma_ui/window_style.dart' show withWindowAlpha;
+import 'package:path/path.dart' as p;
 
 import 'home.dart';
 import 'services.dart';
@@ -144,7 +147,7 @@ class MailAppState extends State<MailApp> {
           id: 'mail',
           repo: 'maprisma/mail',
           assetPrefix: 'Maprisma-Mail',
-          version: '0.11.0',
+          version: _installedAppVersion(),
         ),
         language: currentLanguage,
       ),
@@ -318,4 +321,25 @@ class MailAppState extends State<MailApp> {
       ),
     );
   }
+}
+
+/// Reads the installed app version from `data/flutter_assets/version.json` next to the
+/// running executable (stripping any `+build` suffix), falling back for `flutter_tester`.
+String _installedAppVersion() {
+  try {
+    final exeDir = p.dirname(Platform.resolvedExecutable);
+    final file = File(p.join(exeDir, 'data', 'flutter_assets', 'version.json'));
+    if (file.existsSync()) {
+      final decoded = jsonDecode(file.readAsStringSync());
+      if (decoded is Map) {
+        final raw = decoded['version'];
+        if (raw is String && raw.trim().isNotEmpty) {
+          return raw.trim().split('+').first;
+        }
+      }
+    }
+  } on Object {
+    // Fall back to compile-time fallback below.
+  }
+  return '0.11.2';
 }

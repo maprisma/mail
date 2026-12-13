@@ -10,6 +10,8 @@ import 'dart:io';
 import 'package:maprisma_core_kit/files.dart';
 import 'package:path/path.dart' as p;
 
+import 'attachment_apps.dart';
+
 const settingDefaults = <String, Object?>{
   'language': 'auto',
   'corners': 'desktop',
@@ -31,6 +33,7 @@ const settingDefaults = <String, Object?>{
   'spam_auto_learn': true,
   'spam_link_warning': true,
   'spam_accounts': <String, Object?>{},
+  'attachment_apps': <String, Object?>{},
 };
 
 /// [SettingsStore.aiAccountSetting] for a settings file that cannot be read.
@@ -77,6 +80,7 @@ final class SettingsStore {
         'spam_auto_learn' => v is bool,
         'spam_link_warning' => v is bool,
         'spam_accounts' => v is Map && v.length <= 200 && v.entries.every((e) => e.key is String && e.value is bool),
+        'attachment_apps' => validAttachmentAppsMap(v),
         // The last Microsoft Application (client) ID (a public client: not a secret).
         'microsoft_client_id' => v is String && (v.isEmpty || RegExp(r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$').hasMatch(v)),
         _ => true,

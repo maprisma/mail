@@ -10,6 +10,7 @@ export 'package:maprisma_core_kit/screenshot.dart';
 
 export 'src/accounts.dart';
 export 'src/api.dart';
+export 'src/attachment_apps.dart';
 export 'src/backend/supervisor.dart';
 export 'src/controller.dart';
 export 'src/i18n.dart';

@@ -37,7 +37,7 @@ const lightLook = {
   'is_dark': false,
 };
 
-Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Map<String, dynamic> look = darkLook, Size size = const Size(1280, 800), Map<String, Object?> settings = const {}, bool start = true, MailAi Function(Directory dir, SettingsStore store)? ai, void Function(String url)? openUrl, OAuthClientStore? clients, Future<void> Function(Duration)? signInPause, List<String> words = const [], BarStateFile? barState, Future<void> Function(String path)? openExternal, WindowChannelApi? window, Map<String, String>? windowEnvironment, kit.ProcessRunner? windowProcessRunner, Future<Map<String, dynamic>> Function()? readLook}) async {
+Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Map<String, dynamic> look = darkLook, Size size = const Size(1280, 800), Map<String, Object?> settings = const {}, bool start = true, MailAi Function(Directory dir, SettingsStore store)? ai, void Function(String url)? openUrl, OAuthClientStore? clients, Future<void> Function(Duration)? signInPause, List<String> words = const [], BarStateFile? barState, Future<void> Function(String path)? openExternal, Future<void> Function(String path, AttachmentApp app)? openWithApp, Future<List<AttachmentApp>> Function()? discoverApps, WindowChannelApi? window, Map<String, String>? windowEnvironment, kit.ProcessRunner? windowProcessRunner, Future<Map<String, dynamic>> Function()? readLook}) async {
   configureLanguage('en');
   // Never the network: the lookup by address finds nothing unless a test says otherwise.
   SetupPageState.lookup = (_) async => null;
@@ -50,9 +50,17 @@ Future<TestWindow> openWindow(WidgetTester tester, {FakeMailBackend? backend, Ma
   final store = SettingsStore('${dir.path}/settings.json');
   settings.forEach(store.set);
   final api = MailApi(fake);
-  final mail = MailController(api: api, notifications: fake.notifications, undoSeconds: store.read()['undo_seconds'] as int, openExternal: openExternal ?? (_) async {});
+  final mail = MailController(
+    api: api,
+    notifications: fake.notifications,
+    undoSeconds: store.read()['undo_seconds'] as int,
+    openExternal: openExternal ?? (_) async {},
+    openWithApp: openWithApp ?? (_, _) async {},
+    attachmentAppFor: (type) => attachmentAppsFromSettings(store.read())[type],
+  );
   final services = MailServices(
     mail: mail,
+    discoverApps: discoverApps ?? () async => const [],
     setup: AccountSetup(
       api,
       clearRegistry: (stillCurrent) async {

@@ -1118,9 +1118,22 @@ class MailHomeState extends State<MailHome> {
         askSheet: _askSheet(scope: AskScope.thread),
         scroll: readerScroll,
         showBack: layout == LayoutMode.compact,
+        attachmentApps: attachmentAppsFromSettings(widget.settings),
+        onSaveAttachmentApp: _saveAttachmentApp,
+        discoverApps: widget.services.discoverApps,
       );
     }
     return _blankSlate();
+  }
+
+  void _saveAttachmentApp(String typeKey, AttachmentApp? app) {
+    final current = Map<String, AttachmentApp>.from(attachmentAppsFromSettings(widget.settings));
+    if (app == null) {
+      current.remove(typeKey);
+    } else {
+      current[typeKey] = app;
+    }
+    widget.onSetting('attachment_apps', attachmentAppsToSettings(current));
   }
 
   Widget? _summaryCard() {
