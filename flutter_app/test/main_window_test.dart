@@ -140,7 +140,7 @@ void main() {
     await tester.enterText(find.byKey(const ValueKey('compose-subject')), 'Draft');
     await key(tester, LogicalKeyboardKey.escape);
     await key(tester, LogicalKeyboardKey.escape);
-    expect(find.text('Discard this message?'), findsOneWidget);
+    expect(find.text('Save this draft?'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('discard-confirm')));
     await settle(tester);
     expect(find.text('New message'), findsNothing);
@@ -225,7 +225,7 @@ void main() {
       await tester.enterText(find.byKey(const ValueKey('compose-subject')), 'Keep me');
       await tester.tap(find.byKey(const ValueKey('compose')));
       await settle(tester);
-      expect(find.text('Discard this message?'), findsOneWidget);
+      expect(find.text('Save this draft?'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('discard-keep')));
       await settle(tester);
       expect(field(tester, 'compose-subject'), 'Keep me');
@@ -245,7 +245,7 @@ void main() {
       await key(tester, LogicalKeyboardKey.keyC, character: 'c');
       await tester.enterText(find.byKey(const ValueKey('compose-subject')), 'Second');
       await key(tester, LogicalKeyboardKey.keyZ, alt: true);
-      expect(find.text('Discard this message?'), findsOneWidget);
+      expect(find.text('Save this draft?'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('discard-keep')));
       await settle(tester);
       expect(field(tester, 'compose-subject'), 'Second');
@@ -259,7 +259,7 @@ void main() {
       expect(calls.where((c) => c.method == 'guard').last.arguments, isTrue, reason: 'the runner asks Dart while a message is open');
       await tester.enterText(find.byKey(const ValueKey('compose-subject')), 'Unsent');
       await fromRunner(tester, 'close-request');
-      expect(find.text('Discard this message?'), findsOneWidget);
+      expect(find.text('Save this draft?'), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('discard-keep')));
       await settle(tester);
       expect(calls.where((c) => c.method == 'close'), isEmpty, reason: 'kept: the window stays');
@@ -276,7 +276,7 @@ void main() {
       await openWindow(tester);
       await key(tester, LogicalKeyboardKey.keyC, character: 'c');
       await fromRunner(tester, 'close-request');
-      expect(find.text('Discard this message?'), findsNothing);
+      expect(find.text('Save this draft?'), findsNothing);
       expect(calls.where((c) => c.method == 'close'), hasLength(1));
     });
 

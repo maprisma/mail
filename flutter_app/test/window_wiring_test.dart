@@ -130,7 +130,7 @@ void main() {
     window.clear();
     unawaited(window.send('close-request'));
     await settle(tester);
-    expect(find.text('Discard this message?'), findsOneWidget);
+    expect(find.text('Save this draft?'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('discard-keep')));
     await settle(tester);
     expect(window.methods, isNot(contains('close')));

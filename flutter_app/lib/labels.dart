@@ -95,6 +95,8 @@ String noticeText(Notice n) {
     'undone' => n.values.isNotEmpty && n.values.first == 1 ? tr('Undone') : trf('Undone: {0} messages are back', n.values),
     'sent' => tr('Message sent'),
     'send_failed' => trf('The message could not be sent: {0}', [errorText('${n.values.firstOrNull ?? ''}')]),
+    'draft_saved' => tr('Draft saved'),
+    'draft_deleted' => tr('Draft deleted'),
     'attachment_opening' => trf('Opening {0}', n.values),
     'attachment_saved' => n.values.length > 1 && '${n.values[1]}'.isNotEmpty ? trf('Saved {0} to {1}', n.values) : trf('Saved {0}', n.values),
     'attachment_open_refused' => trf('{0} is not something Maprisma Mail opens (it could run code). Save it instead.', n.values),
@@ -191,9 +193,12 @@ String graphProblemText(String code) => switch (code) {
 /// What a [SendProblem] says.
 String sendProblemText(SendProblem p) => switch (p.code) {
       'no_recipients' => tr('Add at least one recipient.'),
+      'empty_draft' => tr('Write something before saving a draft.'),
       'bad_address' => trf('This is not an e-mail address: {0}', [p.detail]),
       'no_account' => tr('Choose the account to send from.'),
       'compose_failed' => tr('The message could not be prepared.'),
+      'draft_unsupported' => tr('This account cannot save drafts.'),
+      'save_draft_failed' => trf('The draft could not be saved: {0}', [errorText(p.detail)]),
       'send_uncertain' => tr('It is not clear whether the message reached the outbox. Send again: it is checked first and never sent twice.'),
       'earlier_sent' => tr('An earlier version of this message has already been sent (or may have been). Check Sent before sending it again.'),
       _ => trf('The message could not be queued: {0}', [errorText(p.detail)]),

@@ -1721,12 +1721,16 @@ final class MailController extends Notifier {
           'threadId': draft.threadId,
           'inReplyTo': draft.inReplyTo,
           'references': draft.references,
-          'draftId': '',
+          'draftId': draft.draftId,
         });
       } on RpcError catch (e) {
         throw SendProblem('compose_failed', e.message);
       }
-      payload = {'raw': composed['raw'], if (draft.threadId.isNotEmpty) 'threadId': draft.threadId};
+      payload = {
+        'raw': composed['raw'],
+        if (draft.threadId.isNotEmpty) 'threadId': draft.threadId,
+        if (draft.draftId.isNotEmpty) 'draftId': draft.draftId,
+      };
     }
     final sendId = pending?.sendId ?? 'maprisma-send-${DateTime.now().microsecondsSinceEpoch}';
     final attempt = pending ?? _PendingSend(sendId, a.id, a.provider);
@@ -1748,6 +1752,115 @@ final class MailController extends Notifier {
     _lastSend = _LastSend(sendId, a.id, draft.copy());
     tell(undoSeconds > 0 ? 'send_queued' : 'send_now', [undoSeconds]);
     return sendId;
+  }
+
+  /// Ctrl+S: composes the MIME and saves [draft] to the account's Drafts folder without sending.
+  /// Replaces an existing server draft when [Draft.draftId] is set. Throws [SendProblem].
+  Future<String> saveDraft(Draft draft) async {
+    final a = accounts.where((x) => x.id == draft.accountId).firstOrNull ?? account;
+    if (a == null) throw SendProblem('no_account');
+    if (draft.isEmpty) throw SendProblem('empty_draft');
+    final Map<String, dynamic> composed;
+    try {
+      composed = await api.messageCompose({
+        'from': a.email,
+        'fromName': a.senderName,
+        'accountAddress': a.email,
+        'to': draft.to.trim(),
+        'cc': draft.cc.trim(),
+        'bcc': draft.bcc.trim(),
+        'replyTo': '',
+        'signature': '',
+        'signatureHtml': '',
+        'subject': draft.subject,
+        'body': draft.body,
+        'attachments': [for (final f in draft.attachments) f.toPayload()],
+        'threadId': draft.threadId,
+        'inReplyTo': draft.inReplyTo,
+        'references': draft.references,
+        'draftId': draft.draftId,
+      });
+    } on RpcError catch (e) {
+      throw SendProblem('compose_failed', e.message);
+    }
+    final raw = asText(composed['raw']);
+    final Map<String, dynamic> saved;
+    try {
+      saved = switch (a.provider) {
+        'gmail' => draft.draftId.isNotEmpty
+            ? await api.gmailUpdateDraft(a.id, draft.draftId, raw, threadId: draft.threadId)
+            : await api.gmailSaveDraft(a.id, raw, threadId: draft.threadId),
+        'imap' || 'outlook' => await api.imapSaveDraft(a.id, raw, draftId: draft.draftId),
+        'jmap' => await api.jmapSaveDraft(a.id, raw, draftId: draft.draftId),
+        _ => throw SendProblem('draft_unsupported'),
+      };
+    } on RpcError catch (e) {
+      throw SendProblem('save_draft_failed', e.message);
+    }
+    final nextId = asText(saved['draftId']).isNotEmpty
+        ? asText(saved['draftId'])
+        : (asText(saved['id']).isNotEmpty ? asText(saved['id']) : draft.draftId);
+    tell('draft_saved');
+    if (a.id == activeId && mailbox == 'drafts') unawaited(load(quiet: true));
+    return nextId;
+  }
+
+  /// Opens an existing server draft (the open message, or [id]) for editing in the composer.
+  Future<Draft?> editDraft([String? id]) async {
+    final a = account;
+    if (a == null) return null;
+    final targetId = id ?? reader?.id ?? current?.id;
+    if (targetId == null || targetId.isEmpty) return null;
+    var r = reader;
+    if (r == null || r.loading || r.id != targetId) {
+      await open(targetId);
+      r = reader;
+    }
+    final summary = r?.summary;
+    if (r == null || summary == null) return null;
+    final draft = Draft(
+      accountId: a.id,
+      to: summary.to.map((p) => p.address).join(', '),
+      cc: summary.cc.map((p) => p.address).join(', '),
+      bcc: summary.bcc.map((p) => p.address).join(', '),
+      subject: summary.subject,
+      body: r.plainText,
+      inReplyTo: summary.inReplyTo,
+      threadId: a.provider == 'imap' || a.provider == 'outlook' ? '' : summary.threadId,
+      draftId: summary.draftId.isNotEmpty ? summary.draftId : summary.id,
+    );
+    await _forwardAttachments(a, r, draft);
+    return draft;
+  }
+
+  /// Deletes a saved draft (the open message, or [id]) from the server.
+  Future<void> deleteDraft([String? id]) async {
+    final a = account;
+    if (a == null) return;
+    final summary = (id == null ? (reader?.summary ?? current) : messages.where((m) => m.id == id).firstOrNull) ?? reader?.summary;
+    final targetId = id ?? summary?.id ?? '';
+    if (targetId.isEmpty) return;
+    final serverId = (summary != null && summary.draftId.isNotEmpty) ? summary.draftId : targetId;
+    try {
+      switch (a.provider) {
+        case 'gmail':
+          await api.gmailDeleteDraft(a.id, serverId);
+        case 'imap' || 'outlook':
+          await api.imapDeleteDraft(a.id, serverId);
+        default:
+          await api.mailAct(a.id, MailOperation.trash, [targetId]);
+      }
+    } on RpcError catch (e) {
+      tell('action_failed', [e.message], true);
+      return;
+    }
+    messages.removeWhere((m) => m.id == targetId);
+    checked.remove(targetId);
+    if (reader?.id == targetId) reader = null;
+    if (cursor >= messages.length) cursor = messages.isEmpty ? 0 : messages.length - 1;
+    tell('draft_deleted');
+    notify();
+    if (mailbox == 'drafts') unawaited(load(quiet: true));
   }
 
   /// Answers of `outbox.enqueue` that mean nothing was queued (validation before the queue).
@@ -1860,7 +1973,7 @@ final class MailController extends Notifier {
       if (was == e.state || was == null && !e.sent && !e.failed) continue;
       if (e.sent && was != null) {
         tell('sent');
-        if (id == activeId && mailbox == 'sent') unawaited(load(quiet: true));
+        if (id == activeId && (mailbox == 'sent' || mailbox == 'drafts')) unawaited(load(quiet: true));
       } else if (e.failed && was != null) {
         tell('send_failed', [e.error], true);
       }

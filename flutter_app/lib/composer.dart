@@ -44,8 +44,10 @@ class DraftSession extends ChangeNotifier {
   bool edited;
   String problem = '';
   bool sending = false;
+  bool saving = false;
+  bool get busy => sending || saving;
 
-  /// The send under way, if any.
+  /// The send or draft save under way, if any.
   Future<bool>? inFlight;
 
   /// The AI bar and a pending AI change.
@@ -71,6 +73,7 @@ class DraftSession extends ChangeNotifier {
         inReplyTo: draft.inReplyTo,
         references: draft.references,
         threadId: draft.threadId,
+        draftId: account == draft.accountId ? draft.draftId : '',
         kind: draft.kind,
         localId: draft.localId,
         attachments: List.of(attachments),
@@ -112,6 +115,37 @@ class DraftSession extends ChangeNotifier {
     return future;
   }
 
+  /// Saves what is written now to the account's Drafts folder without sending.
+  /// True when the server accepted the draft.
+  Future<bool> save(MailController mail) {
+    final running = inFlight;
+    if (running != null) return running;
+    if (attaching) {
+      problem = tr('Wait until the files are attached.');
+      changed();
+      return Future.value(false);
+    }
+    saving = true;
+    problem = '';
+    changed();
+    final future = () async {
+      try {
+        await mail.saveDraft(current);
+        return true;
+      } on SendProblem catch (p) {
+        problem = sendProblemText(p);
+        edited = true;
+        return false;
+      } finally {
+        saving = false;
+        inFlight = null;
+        changed();
+      }
+    }();
+    inFlight = future;
+    return future;
+  }
+
   @override
   void dispose() {
     _disposed = true;
@@ -123,36 +157,50 @@ class DraftSession extends ChangeNotifier {
   }
 }
 
-/// "Discard this message?": true when the user drops it.
-Future<bool> askDiscard(BuildContext context) async =>
-    await showDialog<bool>(
+/// What to do when leaving an edited draft.
+enum DraftCloseAction { keep, discard, save }
+
+/// "Save this draft?": keep writing, discard, or save to Drafts.
+Future<DraftCloseAction> askCloseDraft(BuildContext context, {bool allowSave = true}) async =>
+    await showDialog<DraftCloseAction>(
       context: context,
       builder: (context) => AlertDialog(
-        title: Text(tr('Discard this message?')),
-        content: Text(tr('What you wrote is not saved anywhere.')),
+        title: Text(allowSave ? tr('Save this draft?') : tr('Discard this message?')),
+        content: Text(allowSave ? tr('Save it to Drafts to finish later, or discard what you wrote.') : tr('What you wrote is not saved anywhere.')),
         actions: [
-          TextButton(key: const ValueKey('discard-keep'), onPressed: () => Navigator.pop(context, false), child: Text(tr('Keep writing'))),
-          FilledButton(
+          TextButton(key: const ValueKey('discard-keep'), onPressed: () => Navigator.pop(context, DraftCloseAction.keep), child: Text(tr('Keep writing'))),
+          TextButton(
             key: const ValueKey('discard-confirm'),
-            style: FilledButton.styleFrom(backgroundColor: Theme.of(context).colorScheme.error, foregroundColor: Theme.of(context).colorScheme.onError),
-            onPressed: () => Navigator.pop(context, true),
+            style: TextButton.styleFrom(foregroundColor: Theme.of(context).colorScheme.error),
+            onPressed: () => Navigator.pop(context, DraftCloseAction.discard),
             child: Text(tr('Discard')),
           ),
+          if (allowSave)
+            FilledButton(
+              key: const ValueKey('discard-save'),
+              onPressed: () => Navigator.pop(context, DraftCloseAction.save),
+              child: Text(tr('Save draft')),
+            ),
         ],
       ),
-    ) ==
-    true;
+    ) ??
+    DraftCloseAction.keep;
+
+/// "Discard this message?": true when the user drops it.
+Future<bool> askDiscard(BuildContext context) async => await askCloseDraft(context, allowSave: false) == DraftCloseAction.discard;
 
 /// The basic composer: From (when there are several accounts), To, Cc, Bcc, Subject and the
 /// text of a [DraftSession]. Ctrl+Enter sends (into the outbox: Alt+Z takes it back while it
-/// waits); Esc closes an untouched message at once and asks before dropping an edited one.
-/// While it is being sent the fields are read-only, so nothing typed then is lost.
+/// waits); Ctrl+S saves a draft; Esc closes an untouched message at once and asks before dropping
+/// an edited one. While it is being sent or saved the fields are read-only, so nothing typed then
+/// is lost.
 class Composer extends StatefulWidget {
-  const Composer({super.key, required this.mail, required this.session, required this.onClose, required this.onSend, this.ai, this.threadIds = const [], this.defaultTone = TonePreset.mine, this.stateHome = ''});
+  const Composer({super.key, required this.mail, required this.session, required this.onClose, required this.onSend, this.onSave, this.ai, this.threadIds = const [], this.defaultTone = TonePreset.mine, this.stateHome = ''});
   final MailController mail;
   final DraftSession session;
   final VoidCallback onClose;
   final VoidCallback onSend;
+  final VoidCallback? onSave;
 
   /// Mail's AI (null: no AI bar).
   final MailAi? ai;
@@ -208,7 +256,7 @@ class ComposerState extends State<Composer> {
   }
 
   void send() {
-    if (session.sending) return;
+    if (session.busy) return;
     if (session.attaching) {
       session.problem = tr('Wait until the files are attached.');
       session.changed();
@@ -222,6 +270,22 @@ class ComposerState extends State<Composer> {
     widget.onSend();
   }
 
+  void save() {
+    final onSave = widget.onSave;
+    if (onSave == null || session.busy) return;
+    if (session.attaching) {
+      session.problem = tr('Wait until the files are attached.');
+      session.changed();
+      return;
+    }
+    if (session.ai.diff != null) {
+      session.problem = tr('Decide the AI changes first: Tab takes one, Esc keeps your text.');
+      session.changed();
+      return;
+    }
+    onSave();
+  }
+
   // --- AI -------------------------------------------------------------------------------------
   DraftAi get ai => session.ai;
   bool get isReply => session.draft.kind == DraftKind.reply || session.draft.kind == DraftKind.replyAll;
@@ -230,7 +294,7 @@ class ComposerState extends State<Composer> {
 
   /// Ctrl+/: opens the AI bar (or focuses it), a second time closes it.
   void toggleAiBar() {
-    if (widget.ai == null || session.sending) return;
+    if (widget.ai == null || session.busy) return;
     if (ai.barOpen && ai.inputFocus.hasFocus && !ai.running) {
       closeAiBar();
       return;
@@ -321,7 +385,7 @@ class ComposerState extends State<Composer> {
       } else {
         result = await withApproval(context, service, () => service.rewrite(accountId: session.account, draftKey: session.draft.localId, draft: own, command: command, freeText: free, tone: tone, translateTo: translateTo));
       }
-      if (session.closed || session.sending) return;
+      if (session.closed || session.busy) return;
       if (session.body.text != before) {
         ai.error = tr('The text changed meanwhile: ask again.');
       } else if (result.trim().isEmpty) {
@@ -438,9 +502,9 @@ class ComposerState extends State<Composer> {
 
   final diffFocus = FocusNode();
 
-  /// Esc / Back: an untouched message closes; an edited one asks first; none while it is sent.
+  /// Esc / Back: an untouched message closes; an edited one asks first; none while busy.
   Future<void> close() async {
-    if (session.sending) return;
+    if (session.busy) return;
     if (ai.diff != null) {
       discardDiff();
       return;
@@ -457,7 +521,13 @@ class ComposerState extends State<Composer> {
       widget.onClose();
       return;
     }
-    if (await askDiscard(context) && mounted) widget.onClose();
+    final action = await askCloseDraft(context, allowSave: widget.onSave != null && !session.current.isEmpty);
+    if (!mounted) return;
+    if (action == DraftCloseAction.discard) {
+      widget.onClose();
+    } else if (action == DraftCloseAction.save) {
+      save();
+    }
   }
 
   /// A file is dragged over the composer (it shows where to drop).
@@ -465,7 +535,7 @@ class ComposerState extends State<Composer> {
 
   /// The paperclip / Ctrl+Shift+A: files from the desktop's file dialog.
   Future<void> attach() async {
-    if (session.sending || session.attaching) return;
+    if (session.busy || session.attaching) return;
     final files = await openFiles(confirmButtonText: tr('Attach'));
     if (files.isEmpty || !mounted) return;
     await attachPaths([for (final f in files) f.path]);
@@ -474,7 +544,7 @@ class ComposerState extends State<Composer> {
   /// Files dropped or picked: read in (the backend reads them, at most 20 MB together).
   Future<void> attachPaths(List<String> paths) async {
     final local = [for (final p in paths) if (p.startsWith('/')) p];
-    if (local.isEmpty || session.sending || session.attaching) return;
+    if (local.isEmpty || session.busy || session.attaching) return;
     session.attaching = true;
     session.changed();
     try {
@@ -487,7 +557,7 @@ class ComposerState extends State<Composer> {
   }
 
   void removeAttachment(int index) {
-    if (index < 0 || index >= session.attachments.length || session.sending) return;
+    if (index < 0 || index >= session.attachments.length || session.busy) return;
     session.attachments.removeAt(index);
     session.changed();
   }
@@ -496,14 +566,18 @@ class ComposerState extends State<Composer> {
   Widget build(BuildContext context) {
     final text = Theme.of(context).textTheme;
     final scheme = Theme.of(context).colorScheme;
-    final title = switch (session.draft.kind) {
-      DraftKind.reply => tr('Reply'),
-      DraftKind.replyAll => tr('Reply all'),
-      DraftKind.forward => tr('Forward'),
-      DraftKind.fresh => tr('New message'),
-    };
+    final title = session.draft.draftId.isNotEmpty
+        ? tr('Edit draft')
+        : switch (session.draft.kind) {
+            DraftKind.reply => tr('Reply'),
+            DraftKind.replyAll => tr('Reply all'),
+            DraftKind.forward => tr('Forward'),
+            DraftKind.fresh => tr('New message'),
+          };
     final accounts = widget.mail.accounts;
     final sending = session.sending;
+    final saving = session.saving;
+    final busy = session.busy;
     final account = session.account;
     Widget field(String key, String label, TextEditingController c, {FocusNode? focus, TextInputType? type}) => Padding(
           padding: const EdgeInsets.only(bottom: AppSpace.sm),
@@ -512,7 +586,7 @@ class ComposerState extends State<Composer> {
             controller: c,
             focusNode: focus,
             keyboardType: type,
-            readOnly: sending,
+            readOnly: busy,
             decoration: InputDecoration(labelText: label),
           ),
         );
@@ -520,6 +594,7 @@ class ComposerState extends State<Composer> {
       bindings: {
         const SingleActivator(LogicalKeyboardKey.enter, control: true): send,
         const SingleActivator(LogicalKeyboardKey.numpadEnter, control: true): send,
+        const SingleActivator(LogicalKeyboardKey.keyS, control: true): save,
         const SingleActivator(LogicalKeyboardKey.slash, control: true): toggleAiBar,
         const SingleActivator(LogicalKeyboardKey.keyA, control: true, shift: true): () => unawaited(attach()),
       },
@@ -535,7 +610,7 @@ class ComposerState extends State<Composer> {
         children: [
           WindowHeader(
             title: title,
-            subtitle: tr('Ctrl+Enter sends · Alt+Z takes it back while it waits'),
+            subtitle: tr('Ctrl+Enter sends · Ctrl+S saves draft · Alt+Z takes it back while it waits'),
             tr: tr,
             onBack: close,
             backKey: const ValueKey('composer-back'),
@@ -554,7 +629,7 @@ class ComposerState extends State<Composer> {
                         initialValue: accounts.any((a) => a.id == account) ? account : accounts.first.id,
                         decoration: InputDecoration(labelText: tr('From')),
                         items: [for (final a in accounts) DropdownMenuItem(value: a.id, child: Text(a.senderName.isEmpty ? a.email : '${a.senderName} <${a.email}>'))],
-                        onChanged: sending
+                        onChanged: busy
                             ? null
                             : (v) {
                                 if (v == null || v == session.account) return;
@@ -616,7 +691,7 @@ class ComposerState extends State<Composer> {
                     controller: session.body,
                     focusNode: bodyFocus,
                     // While the AI writes, the text it answers stays as it was.
-                    readOnly: sending || ai.running,
+                    readOnly: busy || ai.running,
                     minLines: 12,
                     maxLines: null,
                     keyboardType: TextInputType.multiline,
@@ -641,7 +716,7 @@ class ComposerState extends State<Composer> {
                                 Text(tr('Drop to attach'), style: text.bodyMedium?.copyWith(color: scheme.primary)),
                               ]),
                             )
-                          : DraftAttachments(files: session.attachments, onRemove: removeAttachment, enabled: !sending),
+                          : DraftAttachments(files: session.attachments, onRemove: removeAttachment, enabled: !busy),
                     ),
                 ],
               ),
@@ -652,24 +727,40 @@ class ComposerState extends State<Composer> {
                 ? null
                 : Text(session.problem, key: const ValueKey('compose-problem'), style: text.bodySmall?.copyWith(color: scheme.error)),
             children: [
-              TextButton.icon(
-                key: const ValueKey('compose-attach'),
-                onPressed: sending || session.attaching ? null : () => unawaited(attach()),
-                icon: session.attaching ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.attach_file, size: 16),
-                label: Text('${tr('Attach')}  Ctrl+Shift+A'),
+              Tooltip(
+                message: '${tr('Attach')} (Ctrl+Shift+A)',
+                child: TextButton.icon(
+                  key: const ValueKey('compose-attach'),
+                  onPressed: busy || session.attaching ? null : () => unawaited(attach()),
+                  icon: session.attaching ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.attach_file, size: 16),
+                  label: Text(tr('Attach')),
+                ),
               ),
               if (widget.ai != null)
-                TextButton.icon(
-                  key: const ValueKey('compose-ai'),
-                  onPressed: sending || ai.diff != null ? null : toggleAiBar,
-                  icon: const Icon(Icons.auto_awesome, size: 16),
-                  label: Text('${tr('AI')}  Ctrl+/'),
+                Tooltip(
+                  message: '${tr('AI')} (Ctrl+/)',
+                  child: TextButton.icon(
+                    key: const ValueKey('compose-ai'),
+                    onPressed: busy || ai.diff != null ? null : toggleAiBar,
+                    icon: const Icon(Icons.auto_awesome, size: 16),
+                    label: Text(tr('AI')),
+                  ),
                 ),
               // As omamail's: the bottom Discard leaves at once (Esc and Back ask first).
-              TextButton(key: const ValueKey('compose-discard'), onPressed: sending ? null : widget.onClose, child: Text(tr('Discard'))),
+              TextButton(key: const ValueKey('compose-discard'), onPressed: busy ? null : widget.onClose, child: Text(tr('Discard'))),
+              if (widget.onSave != null)
+                Tooltip(
+                  message: '${tr('Save draft')} (Ctrl+S)',
+                  child: OutlinedButton.icon(
+                    key: const ValueKey('compose-save-draft'),
+                    onPressed: busy || session.attaching ? null : save,
+                    icon: saving ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.save_outlined, size: 16),
+                    label: Text(tr('Save draft')),
+                  ),
+                ),
               FilledButton.icon(
                 key: const ValueKey('compose-send'),
-                onPressed: sending || session.attaching ? null : send,
+                onPressed: busy || session.attaching ? null : send,
                 icon: sending ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2)) : const Icon(Icons.send, size: 18),
                 label: Text(tr('Send')),
               ),

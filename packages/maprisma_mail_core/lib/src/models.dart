@@ -31,6 +31,8 @@ final class Summary {
   Person get replyTo => Person.from(raw['replyTo']);
   List<Person> get to => [for (final p in asList(raw['to'])) Person.from(p)];
   List<Person> get cc => [for (final p in asList(raw['cc'])) Person.from(p)];
+  List<Person> get bcc => [for (final p in asList(raw['bcc'])) Person.from(p)];
+  String get draftId => asText(raw['draftId']);
   String get time => asText(raw['time']);
   String get fullTime => asText(raw['fullTime']);
   String get date => asText(raw['date']);
@@ -130,6 +132,7 @@ final class Draft {
     this.inReplyTo = '',
     this.references = '',
     this.threadId = '',
+    this.draftId = '',
     this.kind = DraftKind.fresh,
     String? localId,
     List<DraftAttachment>? attachments,
@@ -141,7 +144,7 @@ final class Draft {
   /// retried under the same outbox id only for the same draft (never for another message).
   final String localId;
   String accountId;
-  String to, cc, bcc, subject, body, inReplyTo, references, threadId;
+  String to, cc, bcc, subject, body, inReplyTo, references, threadId, draftId;
   final DraftKind kind;
 
   /// The files going out with it (a forward starts with the original's).
@@ -154,7 +157,19 @@ final class Draft {
   bool get isEmpty => '$to$cc$bcc$subject${body.trim()}'.isEmpty && attachments.isEmpty;
 
   Draft copy() => Draft(
-      accountId: accountId, to: to, cc: cc, bcc: bcc, subject: subject, body: body, inReplyTo: inReplyTo, references: references, threadId: threadId, kind: kind, localId: localId, attachments: List.of(attachments));
+      accountId: accountId,
+      to: to,
+      cc: cc,
+      bcc: bcc,
+      subject: subject,
+      body: body,
+      inReplyTo: inReplyTo,
+      references: references,
+      threadId: threadId,
+      draftId: draftId,
+      kind: kind,
+      localId: localId,
+      attachments: List.of(attachments));
 
   /// What the outgoing message is made of (two drafts with the same one compose the same mail).
   String get fingerprint => [accountId, to.trim(), cc.trim(), bcc.trim(), subject, body, inReplyTo, references, threadId, for (final a in attachments) a.key].join('\u0000');

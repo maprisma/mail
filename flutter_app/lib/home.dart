@@ -311,14 +311,17 @@ class MailHomeState extends State<MailHome> {
     _setSession(DraftSession(d ?? mail.newDraft(), edited: edited));
   }
 
-  /// The open message may go: none, untouched, or the user said Discard.
+  /// The open message may go: none, untouched, or the user said Discard or Save draft.
   Future<bool> _mayReplace() async {
     final s = session;
     if (s == null) return true;
-    if (s.sending) return false;
+    if (s.busy) return false;
     if (!s.dirty) return true;
     if (page != SidePage.none) setState(() => page = SidePage.none);
-    return askDiscard(context);
+    final action = await askCloseDraft(context, allowSave: !s.current.isEmpty);
+    if (action == DraftCloseAction.discard) return true;
+    if (action == DraftCloseAction.save) return await s.save(mail);
+    return false;
   }
 
   void _setSession(DraftSession? next) {
@@ -342,6 +345,19 @@ class MailHomeState extends State<MailHome> {
     final s = session;
     if (s == null) return;
     if (await s.send(mail) && identical(session, s) && mounted) closeComposer();
+  }
+
+  /// Ctrl+S / Save draft: saves to the server's Drafts folder without sending; closes when saved.
+  Future<void> saveDraft() async {
+    final s = session;
+    if (s == null) return;
+    if (await s.save(mail) && identical(session, s) && mounted) closeComposer();
+  }
+
+  /// Opens the currently selected/open draft in the composer for editing.
+  Future<void> editDraft() async {
+    final d = await mail.editDraft();
+    if (d != null && mounted) await compose(d);
   }
 
   Future<void> reply(DraftKind kind) async {
@@ -374,7 +390,9 @@ class MailHomeState extends State<MailHome> {
       if (s != null && mounted) {
         if (s.dirty) {
           if (page != SidePage.none) setState(() => page = SidePage.none);
-          if (!await askDiscard(context)) return;
+          final action = await askCloseDraft(context, allowSave: !s.current.isEmpty);
+          if (action == DraftCloseAction.keep) return;
+          if (action == DraftCloseAction.save && !await s.save(mail)) return;
         }
         if (mounted && identical(session, s)) closeComposer();
       }
@@ -456,7 +474,12 @@ class MailHomeState extends State<MailHome> {
     final entries = <PopupMenuEntry<VoidCallback>>[
       if (single == null)
         PopupMenuItem<VoidCallback>(enabled: false, height: 32, child: Text(trf('{0} selected', [ids.length]), key: const ValueKey('menu-count')))
-      else ...[
+      else if (mail.mailbox == 'drafts' || singleSummary?.isDraft == true) ...[
+        item('edit-draft', Icons.edit_outlined, tr('Edit draft'), null, () => unawaited(openThen(editDraft))),
+        item('delete-draft', Icons.delete_outline, tr('Delete draft'), null, () {
+          if (mail.view == view) unawaited(mail.deleteDraft(single));
+        }, danger: true),
+      ] else ...[
         item('open', Icons.mail_outline, tr('Open'), 'o', () => unawaited(mail.open(single))),
         item('reply', Icons.reply, tr('Reply'), 'r', () => unawaited(openThen(() => reply(DraftKind.reply)))),
         item('reply-all', Icons.reply_all, tr('Reply all'), 'a', () => unawaited(openThen(() => reply(DraftKind.replyAll)))),
@@ -1092,6 +1115,7 @@ class MailHomeState extends State<MailHome> {
         session: d,
         onClose: closeComposer,
         onSend: () => unawaited(sendDraft()),
+        onSave: () => unawaited(saveDraft()),
         ai: ai,
         threadIds: mail.threadIdsFor(d.draft),
         defaultTone: tonePresetFrom(widget.settings['ai_tone']),
@@ -1110,6 +1134,8 @@ class MailHomeState extends State<MailHome> {
         onLink: openLink,
         onLinkTap: (url, anchor) => openLink(url, anchorText: anchor),
         onReply: (k) => unawaited(reply(k)),
+        onEditDraft: () => unawaited(editDraft()),
+        onDeleteDraft: () => unawaited(mail.deleteDraft(r.id)),
         onBack: mail.closeReader,
         onSummarize: ai == null ? null : () => unawaited(summarize()),
         onAsk: ai == null ? null : toggleAsk,

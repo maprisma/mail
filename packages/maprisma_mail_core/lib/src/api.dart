@@ -168,6 +168,31 @@ final class MailApi {
   Future<Map<String, dynamic>> outboxFlush(String accountId) => _map('outbox.flush', {'accountId': accountId});
   Future<Map<String, dynamic>> outboxForget(String accountId, String sendId) => _map('outbox.forget', {'accountId': accountId, 'sendId': sendId});
 
+  // --- drafts --------------------------------------------------------------------------------
+  /// Saves (or replaces [draftId]) a composed MIME draft in the IMAP/Outlook `\Drafts` folder.
+  Future<Map<String, dynamic>> imapSaveDraft(String accountId, String raw, {String draftId = ''}) =>
+      _map('imap.saveDraft', {'accountId': accountId, 'raw': raw, if (draftId.isNotEmpty) 'draftId': draftId}, const Duration(minutes: 1));
+
+  /// Deletes an IMAP/Outlook draft by its message [id].
+  Future<Map<String, dynamic>> imapDeleteDraft(String accountId, String id) =>
+      _map('imap.deleteDraft', {'accountId': accountId, 'id': id});
+
+  /// Creates a new Gmail draft from composed MIME [raw].
+  Future<Map<String, dynamic>> gmailSaveDraft(String accountId, String raw, {String threadId = ''}) =>
+      _map('gmail.saveDraft', {'accountId': accountId, 'raw': raw, if (threadId.isNotEmpty) 'threadId': threadId}, const Duration(minutes: 1));
+
+  /// Replaces an existing Gmail draft [id] with composed MIME [raw].
+  Future<Map<String, dynamic>> gmailUpdateDraft(String accountId, String id, String raw, {String threadId = ''}) =>
+      _map('gmail.updateDraft', {'accountId': accountId, 'id': id, 'raw': raw, if (threadId.isNotEmpty) 'threadId': threadId}, const Duration(minutes: 1));
+
+  /// Deletes a Gmail draft [id].
+  Future<Map<String, dynamic>> gmailDeleteDraft(String accountId, String id) =>
+      _map('gmail.deleteDraft', {'accountId': accountId, 'id': id});
+
+  /// Saves (or replaces [draftId]) a composed MIME draft on a JMAP account.
+  Future<Map<String, dynamic>> jmapSaveDraft(String accountId, String raw, {String draftId = ''}) =>
+      _map('jmap.saveDraft', {'accountId': accountId, 'raw': raw, if (draftId.isNotEmpty) 'draftId': draftId}, const Duration(minutes: 1));
+
   // --- attachments ----------------------------------------------------------------------------
   /// A received attachment's bytes (base64) from its provider: Gmail by its API, IMAP (and Outlook,
   /// read by IMAP) from the full message, JMAP by its blob. Other providers: `attachment_unsupported`.

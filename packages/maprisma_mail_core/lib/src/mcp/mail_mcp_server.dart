@@ -34,7 +34,7 @@ import '../models.dart';
 import '../settings.dart' show aiSettingsUnreadable;
 
 const mcpServerName = 'maprisma-mail';
-const mcpServerVersion = '0.11.3';
+const mcpServerVersion = '0.11.4';
 const mcpSupportedProtocols = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const mcpMaxLineBytes = 256 * 1024;
 const mcpMaxOutputBytes = 60 * 1024;

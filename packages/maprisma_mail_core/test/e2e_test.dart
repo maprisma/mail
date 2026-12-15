@@ -176,4 +176,51 @@ void main() {
     expect(await setup.add(form(password)), 'imap:$user');
     expect(registry.existsSync(), isTrue);
   }, skip: skip);
+
+  test('save draft → re-open → update → send removes draft; delete draft works', () async {
+    final id = 'imap:$user';
+    final c = MailController(api: api, notifications: backend.notifications, undoSeconds: 1, checkSeconds: 30);
+    await c.start();
+    final beforeOutgoing = sandbox.outgoing().length;
+
+    // Save a draft with no recipients: nothing is sent.
+    await c.saveDraft(Draft(accountId: id, subject: 'Real draft v1', body: 'Saved without sending'));
+    expect(sandbox.outgoing().length, beforeOutgoing);
+
+    await c.selectMailbox('drafts');
+    expect(c.messages.map((m) => m.subject), contains('Real draft v1'));
+    final opened = await c.editDraft(c.messages.first.id);
+    expect(opened, isNotNull);
+    expect(opened!.subject, 'Real draft v1');
+    expect(opened.body, contains('Saved without sending'));
+
+    // Update the draft in place (no duplicate created) and add a recipient.
+    opened.to = user;
+    opened.subject = 'Real draft v2';
+    opened.body = 'Ready to send now';
+    await c.saveDraft(opened);
+    await c.refresh();
+    expect(c.messages.where((m) => m.subject.startsWith('Real draft')), hasLength(1));
+    expect(c.messages.first.subject, 'Real draft v2');
+
+    // Re-open and send: outbox delivers it and removes the draft from Drafts.
+    final toSend = await c.editDraft(c.messages.first.id);
+    await c.send(toSend!);
+    final deadline = DateTime.now().add(const Duration(seconds: 20));
+    while (c.sending && DateTime.now().isBefore(deadline)) {
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    }
+    expect(c.sending, isFalse);
+    final draftsAfterSend = await api.mailList(id, mailbox: 'drafts');
+    expect([for (final m in draftsAfterSend['messages'] as List) m['subject']], isNot(contains('Real draft v2')));
+
+    // Save and delete another draft.
+    await c.saveDraft(Draft(accountId: id, subject: 'Throwaway draft', body: 'Bye'));
+    await c.selectMailbox('drafts');
+    final throwaway = c.messages.firstWhere((m) => m.subject == 'Throwaway draft');
+    await c.deleteDraft(throwaway.id);
+    final draftsAfterDelete = await api.mailList(id, mailbox: 'drafts');
+    expect([for (final m in draftsAfterDelete['messages'] as List) m['subject']], isNot(contains('Throwaway draft')));
+    c.dispose();
+  }, skip: skip);
 }

@@ -21,6 +21,8 @@ final class FakeMessage {
     this.starred = false,
     this.minutesAgo = 10,
     this.to = 'me@example.org',
+    this.cc = '',
+    this.bcc = '',
     this.messageId = '',
     this.inReplyTo = '',
     this.images = const [],
@@ -30,7 +32,7 @@ final class FakeMessage {
     this.headers = const [],
     this.links = const [],
   });
-  final String id, subject, fromName, fromEmail, body, to, replyToEmail, replyToName;
+  final String id, subject, fromName, fromEmail, body, to, cc, bcc, replyToEmail, replyToName;
 
   /// Optional RFC 5322 headers (`[{'name': ..., 'value': ...}]`) returned in `reader.open`.
   final List<Map<String, String>> headers;
@@ -59,7 +61,7 @@ final class FakeMailBackend implements RpcCaller {
 
   final DateTime now;
   Map<String, Object?> registry;
-  int _revision = 0, _composed = 0;
+  int _revision = 0, _composed = 0, _draftSeq = 0;
 
   /// accountId → folder key (inbox, sent, archive, trash, …) → messages, newest first.
   final Map<String, Map<String, List<FakeMessage>>> folders;
@@ -155,6 +157,10 @@ final class FakeMailBackend implements RpcCaller {
           final decoded = utf8.decode(base64Url.decode(base64Url.normalize(e['payload']['raw'] as String)));
           final subject = RegExp(r'^Subject: (.*)$', multiLine: true).firstMatch(decoded)?.group(1)?.trim() ?? '';
           (folders[account] ??= {}).putIfAbsent('sent', () => []).insert(0, FakeMessage(id: 'sent-${sentRaw.length}', subject: subject, fromName: 'Me', fromEmail: 'me@example.org', body: decoded, unread: false, minutesAgo: 0));
+          final draftId = asText(asMap(e['payload'])['draftId']);
+          if (draftId.isNotEmpty) {
+            folders[account]?['drafts']?.removeWhere((m) => m.id == draftId);
+          }
         }
       }
       _notes.add(RpcNotification('outbox.changed', {'accountId': account, 'revision': ++_revision, 'entries': entries}));
@@ -189,9 +195,15 @@ final class FakeMailBackend implements RpcCaller {
       'snippet': m.body.replaceAll('\n', ' ').substring(0, m.body.length.clamp(0, 120)),
       'from': {'display': m.fromName, 'name': m.fromName, 'email': m.fromEmail},
       'replyTo': {'display': m.replyToName, 'name': m.replyToName, 'email': m.replyToEmail},
-      'to': [{'display': 'Me', 'name': 'Me', 'email': m.to}],
-      'cc': [],
-      'bcc': [],
+      'to': m.to.trim().isEmpty
+          ? const []
+          : [for (final addr in m.to.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty)) {'display': addr == 'me@example.org' ? 'Me' : addr, 'name': addr == 'me@example.org' ? 'Me' : '', 'email': addr}],
+      'cc': m.cc.trim().isEmpty
+          ? const []
+          : [for (final addr in m.cc.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty)) {'display': addr, 'name': '', 'email': addr}],
+      'bcc': m.bcc.trim().isEmpty
+          ? const []
+          : [for (final addr in m.bcc.split(',').map((s) => s.trim()).where((s) => s.isNotEmpty)) {'display': addr, 'name': '', 'email': addr}],
       'date': at.toUtc().toIso8601String(),
       'time': m.minutesAgo < 60 ? '${m.minutesAgo}m' : '${two(at.hour)}:${two(at.minute)}',
       'fullTime': 'Nov ${at.day}, ${at.year} ${two(at.hour)}:${two(at.minute)}',
@@ -581,8 +593,54 @@ final class FakeMailBackend implements RpcCaller {
         final f = asMap(params['fields']);
         lastComposed = f;
         // A fresh Message-ID each time, as the real composer: the same text twice is two mails.
-        final text = 'From: ${f['fromName']} <${f['from']}>\r\nTo: ${f['to']}\r\nSubject: ${f['subject']}\r\nMessage-ID: <${++_composed}@fake.example>\r\n\r\n${f['body']}';
-        return {'raw': base64Url.encode(utf8.encode(text)).replaceAll('=', ''), 'draftId': ''};
+        final headers = [
+          'From: ${f['fromName']} <${f['from']}>',
+          if (asText(f['to']).isNotEmpty) 'To: ${f['to']}',
+          if (asText(f['cc']).isNotEmpty) 'Cc: ${f['cc']}',
+          if (asText(f['bcc']).isNotEmpty) 'Bcc: ${f['bcc']}',
+          'Subject: ${f['subject']}',
+          'Message-ID: <${++_composed}@fake.example>',
+        ].join('\r\n');
+        final text = '$headers\r\n\r\n${f['body']}';
+        return {'raw': base64Url.encode(utf8.encode(text)).replaceAll('=', ''), 'draftId': asText(f['draftId'])};
+      case 'imap.saveDraft':
+      case 'gmail.saveDraft':
+      case 'gmail.updateDraft':
+      case 'jmap.saveDraft':
+        final accountId = asText(params['accountId']);
+        final raw = asText(params['raw']);
+        final replaceId = method == 'gmail.updateDraft' ? asText(params['id']) : asText(params['draftId']);
+        final decoded = utf8.decode(base64Url.decode(base64Url.normalize(raw)));
+        final sep = decoded.indexOf('\r\n\r\n');
+        final head = sep >= 0 ? decoded.substring(0, sep) : decoded;
+        final body = sep >= 0 ? decoded.substring(sep + 4) : '';
+        String hdr(String name) => RegExp('^$name: (.*)\$', multiLine: true).firstMatch(head)?.group(1)?.trim() ?? '';
+        final drafts = (folders[accountId] ??= {}).putIfAbsent('drafts', () => []);
+        if (replaceId.isNotEmpty) drafts.removeWhere((m) => m.id == replaceId);
+        final newId = method.startsWith('gmail.') ? 'draft-${++_draftSeq}' : '${++_draftSeq}:Drafts';
+        drafts.insert(
+          0,
+          FakeMessage(
+            id: newId,
+            subject: hdr('Subject'),
+            fromName: 'Me',
+            fromEmail: 'me@example.org',
+            to: hdr('To'),
+            cc: hdr('Cc'),
+            bcc: hdr('Bcc'),
+            body: body,
+            unread: false,
+            minutesAgo: 0,
+          ),
+        );
+        if (method == 'imap.saveDraft') return {'saved': true, 'warning': ''};
+        return {'id': newId, 'draftId': newId};
+      case 'imap.deleteDraft':
+      case 'gmail.deleteDraft':
+        final accountId = asText(params['accountId']);
+        final id = asText(params['id']);
+        folders[accountId]?['drafts']?.removeWhere((m) => m.id == id);
+        return {};
       case 'outbox.enqueue':
         final id = asText(params['accountId']);
         final entries = outbox.putIfAbsent(id, () => []);

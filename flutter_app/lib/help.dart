@@ -26,6 +26,7 @@ List<(String, String)> keyTable() => [
       ('r / a / f', tr('Reply / reply all / forward')),
       ('c', tr('Compose')),
       ('Ctrl+Enter', tr('Send')),
+      ('Ctrl+S', tr('Save draft')),
       ('Shift+S', tr('Summarise the conversation with AI')),
       ('Ctrl+J', tr('Ask AI about this conversation or draft')),
       ('Ctrl+/', tr('Ask the AI to write or rewrite the message')),

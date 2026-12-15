@@ -28,6 +28,8 @@ class ReaderView extends StatelessWidget {
     this.onSummarize,
     this.onAsk,
     this.onReportPhishing,
+    this.onEditDraft,
+    this.onDeleteDraft,
     this.aiPanel,
     this.askSheet,
     this.attachmentApps = const {},
@@ -43,6 +45,12 @@ class ReaderView extends StatelessWidget {
 
   /// Opens the external spam & phishing reporting dialog.
   final VoidCallback? onReportPhishing;
+
+  /// Opens a saved draft in the composer for editing.
+  final VoidCallback? onEditDraft;
+
+  /// Deletes the open saved draft from the server.
+  final VoidCallback? onDeleteDraft;
 
   /// The summary card, shown above the message.
   final Widget? aiPanel;
@@ -226,7 +234,7 @@ class ReaderView extends StatelessWidget {
           ),
         ),
         Divider(height: 1, color: scheme.outlineVariant),
-        _Actions(mail: mail, summary: s, onReply: onReply, onSummarize: onSummarize, onAsk: onAsk),
+        _Actions(mail: mail, summary: s, onReply: onReply, onEditDraft: onEditDraft, onDeleteDraft: onDeleteDraft, onSummarize: onSummarize, onAsk: onAsk),
         ?askSheet,
       ],
     );
@@ -352,10 +360,12 @@ class _Notice extends StatelessWidget {
 }
 
 class _Actions extends StatelessWidget {
-  const _Actions({required this.mail, required this.summary, required this.onReply, this.onSummarize, this.onAsk});
+  const _Actions({required this.mail, required this.summary, required this.onReply, this.onEditDraft, this.onDeleteDraft, this.onSummarize, this.onAsk});
   final MailController mail;
   final Summary? summary;
   final void Function(DraftKind kind) onReply;
+  final VoidCallback? onEditDraft;
+  final VoidCallback? onDeleteDraft;
   final VoidCallback? onSummarize;
   final VoidCallback? onAsk;
   @override
@@ -363,6 +373,7 @@ class _Actions extends StatelessWidget {
     Widget icon(String key, IconData icon, String tip, VoidCallback? onTap) =>
         IconButton(key: ValueKey(key), tooltip: tip, onPressed: onTap, icon: Icon(icon, size: 20));
     final s = summary;
+    final isDraft = s?.isDraft == true || mail.mailbox == 'drafts';
     return LayoutBuilder(
       builder: (context, box) {
         // Narrow panes: the answers as icons too, so the row stays one row.
@@ -374,51 +385,70 @@ class _Actions extends StatelessWidget {
             runSpacing: AppSpace.xs,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              if (narrow) ...[
-                IconButton.filledTonal(
-                  key: const ValueKey('reply'),
-                  tooltip: '${tr('Reply')} (r)',
-                  onPressed: () => onReply(DraftKind.reply),
-                  icon: const Icon(Icons.reply, size: 20),
-                ),
-                icon('reply-all', Icons.reply_all, '${tr('Reply all')} (a)', () => onReply(DraftKind.replyAll)),
-                icon('forward', Icons.forward, '${tr('Forward')} (f)', () => onReply(DraftKind.forward)),
+              if (isDraft && onEditDraft != null) ...[
+                if (narrow)
+                  IconButton.filledTonal(
+                    key: const ValueKey('edit-draft'),
+                    tooltip: tr('Edit draft'),
+                    onPressed: onEditDraft,
+                    icon: const Icon(Icons.edit_outlined, size: 20),
+                  )
+                else
+                  FilledButton.tonalIcon(
+                    key: const ValueKey('edit-draft'),
+                    onPressed: onEditDraft,
+                    icon: const Icon(Icons.edit_outlined, size: 18),
+                    label: Text(tr('Edit draft')),
+                  ),
+                if (onDeleteDraft != null)
+                  icon('delete-draft', Icons.delete_outline, tr('Delete draft'), onDeleteDraft),
               ] else ...[
-                FilledButton.tonalIcon(
-                  key: const ValueKey('reply'),
-                  onPressed: () => onReply(DraftKind.reply),
-                  icon: const Icon(Icons.reply, size: 18),
-                  label: Text('${tr('Reply')}  r'),
-                ),
-                OutlinedButton.icon(
-                  key: const ValueKey('reply-all'),
-                  onPressed: () => onReply(DraftKind.replyAll),
-                  icon: const Icon(Icons.reply_all, size: 18),
-                  label: Text('${tr('Reply all')}  a'),
-                ),
-                OutlinedButton.icon(
-                  key: const ValueKey('forward'),
-                  onPressed: () => onReply(DraftKind.forward),
-                  icon: const Icon(Icons.forward, size: 18),
-                  label: Text('${tr('Forward')}  f'),
-                ),
+                if (narrow) ...[
+                  IconButton.filledTonal(
+                    key: const ValueKey('reply'),
+                    tooltip: '${tr('Reply')} (r)',
+                    onPressed: () => onReply(DraftKind.reply),
+                    icon: const Icon(Icons.reply, size: 20),
+                  ),
+                  icon('reply-all', Icons.reply_all, '${tr('Reply all')} (a)', () => onReply(DraftKind.replyAll)),
+                  icon('forward', Icons.forward, '${tr('Forward')} (f)', () => onReply(DraftKind.forward)),
+                ] else ...[
+                  FilledButton.tonalIcon(
+                    key: const ValueKey('reply'),
+                    onPressed: () => onReply(DraftKind.reply),
+                    icon: const Icon(Icons.reply, size: 18),
+                    label: Text('${tr('Reply')}  r'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('reply-all'),
+                    onPressed: () => onReply(DraftKind.replyAll),
+                    icon: const Icon(Icons.reply_all, size: 18),
+                    label: Text('${tr('Reply all')}  a'),
+                  ),
+                  OutlinedButton.icon(
+                    key: const ValueKey('forward'),
+                    onPressed: () => onReply(DraftKind.forward),
+                    icon: const Icon(Icons.forward, size: 18),
+                    label: Text('${tr('Forward')}  f'),
+                  ),
+                ],
+                const SizedBox(width: AppSpace.sm),
+                if (mail.canDo(MailOperation.archive)) icon('archive', Icons.archive_outlined, '${tr('Archive')} (e)', () => mail.act(MailOperation.archive)),
+                if (mail.canDo(MailOperation.trash)) icon('trash', Icons.delete_outline, '${tr('Move to the trash')} (d)', () => mail.act(MailOperation.trash)),
+                if (mail.canDo(MailOperation.spam)) icon('spam', Icons.report_outlined, tr('Report spam'), () => mail.act(MailOperation.spam)),
+                if (mail.canMarkNotSpam) icon('not-spam', Icons.verified_user_outlined, tr('Not spam'), () => mail.markNotSpam()),
+                if (mail.canDo(MailOperation.star))
+                  icon('star', s?.starred == true ? Icons.star : Icons.star_border, '${s?.starred == true ? tr('Unstar') : tr('Star')} (s)', mail.toggleStar),
+                icon('unread', Icons.mark_email_unread_outlined, '${tr('Mark unread')} (Shift+U)', () => mail.act(MailOperation.unread)),
+                if (onSummarize != null) icon('summarize', Icons.auto_awesome_outlined, '${tr('Summarise with AI')} (Shift+S)', onSummarize),
+                if (onAsk != null)
+                  TextButton.icon(
+                    key: const ValueKey('reader-ask'),
+                    onPressed: onAsk,
+                    icon: const Icon(Icons.auto_awesome, size: 16),
+                    label: Text('${tr('Ask AI')}  Ctrl+J'),
+                  ),
               ],
-              const SizedBox(width: AppSpace.sm),
-              if (mail.canDo(MailOperation.archive)) icon('archive', Icons.archive_outlined, '${tr('Archive')} (e)', () => mail.act(MailOperation.archive)),
-              if (mail.canDo(MailOperation.trash)) icon('trash', Icons.delete_outline, '${tr('Move to the trash')} (d)', () => mail.act(MailOperation.trash)),
-              if (mail.canDo(MailOperation.spam)) icon('spam', Icons.report_outlined, tr('Report spam'), () => mail.act(MailOperation.spam)),
-              if (mail.canMarkNotSpam) icon('not-spam', Icons.verified_user_outlined, tr('Not spam'), () => mail.markNotSpam()),
-              if (mail.canDo(MailOperation.star))
-                icon('star', s?.starred == true ? Icons.star : Icons.star_border, '${s?.starred == true ? tr('Unstar') : tr('Star')} (s)', mail.toggleStar),
-              icon('unread', Icons.mark_email_unread_outlined, '${tr('Mark unread')} (Shift+U)', () => mail.act(MailOperation.unread)),
-              if (onSummarize != null) icon('summarize', Icons.auto_awesome_outlined, '${tr('Summarise with AI')} (Shift+S)', onSummarize),
-              if (onAsk != null)
-                TextButton.icon(
-                  key: const ValueKey('reader-ask'),
-                  onPressed: onAsk,
-                  icon: const Icon(Icons.auto_awesome, size: 16),
-                  label: Text('${tr('Ask AI')}  Ctrl+J'),
-                ),
             ],
           ),
         );
