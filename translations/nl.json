@@ -745,5 +745,20 @@
   "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, de AI-helper die in Maprisma-instellingen › AI is gekozen, is niet beschikbaar.",
   "{0}, the AI helper chosen in Maprisma Settings › AI, is not one of them.": "{0}, de AI-helper die in Maprisma-instellingen › AI is gekozen, hoort daar niet bij.",
   "{0}: found in Maprisma Mail's list: sign in in your browser.": "{0}: gevonden in de lijst van Maprisma Mail: meld je aan in je browser.",
-  "{0}: servers found in {1}.": "{0}: servers gevonden in {1}."
+  "{0}: servers found in {1}.": "{0}: servers gevonden in {1}.",
+  "Unsubscribed from {0}": "Afgemeld bij {0}",
+  "Opened unsubscribe link for {0}": "Afmeldlink geopend voor {0}",
+  "This message has no unsubscribe link.": "Dit bericht bevat geen afmeldlink.",
+  "Could not unsubscribe: {0}": "Afmelden mislukt: {0}",
+  "This message is from a mailing list.": "Dit bericht is afkomstig van een mailinglijst.",
+  "Unsubscribe…": "Afmelden…",
+  "Unsubscribe from mailing list?": "Afmelden van de mailinglijst?",
+  "Send a one-click unsubscribe request to {0}?": "Een eenklik-afmeldverzoek sturen naar {0}?",
+  "Open the unsubscribe link for {0}?": "De afmeldlink voor {0} openen?",
+  "Unsubscribe": "Afmelden",
+  "Group messages": "Berichten groeperen",
+  "No grouping": "Niet groeperen",
+  "Group by sender": "Groeperen op afzender",
+  "Group by subject": "Groeperen op onderwerp",
+  "(unknown sender)": "(onbekende afzender)"
 }

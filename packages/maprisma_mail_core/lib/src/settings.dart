@@ -18,6 +18,7 @@ const settingDefaults = <String, Object?>{
   'skin': 'native',
   'screenshot_key': true,
   'reader_mode': 'reading',
+  'message_grouping': 'none',
   'undo_seconds': 10,
   'check_seconds': 120,
   // The close button hides the window; the backend keeps checking, the bar icon shows new mail.
@@ -61,6 +62,7 @@ final class SettingsStore {
         'skin' => v is String && const {'native', 'synthwave', 'cozy', 'terminal', 'disco', 'zen'}.contains(v),
         'screenshot_key' => v is bool,
         'reader_mode' => v is String && const {'reading', 'original', 'plain'}.contains(v),
+        'message_grouping' => v is String && const {'none', 'sender', 'subject'}.contains(v),
         'undo_seconds' => v is int && v >= 0 && v <= 60,
         'check_seconds' => v is int && v >= 30 && v <= 3600,
         'keep_running' => v is bool,

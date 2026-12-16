@@ -20,7 +20,7 @@ class MailDrag {
 /// the cursor's row on the selection colour, checked rows with a tick. Loading, empty and error
 /// states say what is going on (never a blank area).
 class MessageList extends StatefulWidget {
-  const MessageList({super.key, required this.mail, required this.onOpen, required this.onRetry, this.onMenu, this.onMove});
+  const MessageList({super.key, required this.mail, required this.onOpen, required this.onRetry, this.onMenu, this.onMove, this.onGrouping});
   final MailController mail;
   final ValueChanged<int> onOpen;
   final VoidCallback onRetry;
@@ -32,6 +32,9 @@ class MessageList extends StatefulWidget {
   /// The bulk bar's Move: the folder picker for [ids].
   final void Function(List<String> ids)? onMove;
 
+  /// Changes the list grouping mode (none, sender, subject).
+  final ValueChanged<MessageGrouping>? onGrouping;
+
   static const rowHeight = 76.0;
 
   @override
@@ -42,6 +45,7 @@ class MessageListState extends State<MessageList> {
   final scroll = ScrollController();
   final _listKey = GlobalKey();
   int _shownCursor = -1;
+  final Set<String> _collapsedGroups = {};
 
   /// Ctrl held: every row shows its tick box (omamail's ctrlHeld), so a Ctrl+click aims at one.
   bool ctrlHeld = false;
@@ -121,6 +125,49 @@ class MessageListState extends State<MessageList> {
             Text(trf('{0} selected', [mail.checked.length]), style: text.bodySmall?.copyWith(color: scheme.primary))
           else if (mail.messages.isNotEmpty)
             Text('${mail.messages.length}${mail.nextPageToken.isNotEmpty ? '+' : ''}', style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant, fontFeatures: const [FontFeature.tabularFigures()])),
+          if (widget.onGrouping != null) ...[
+            const SizedBox(width: AppSpace.xs),
+            PopupMenuButton<MessageGrouping>(
+              key: const ValueKey('list-grouping'),
+              tooltip: tr('Group messages'),
+              padding: EdgeInsets.zero,
+              iconSize: 18,
+              initialValue: mail.grouping,
+              icon: Icon(
+                Icons.layers_outlined,
+                size: 18,
+                color: mail.grouping == MessageGrouping.none ? scheme.onSurfaceVariant : scheme.primary,
+              ),
+              onSelected: (mode) {
+                if (mode != mail.grouping) {
+                  setState(() => _collapsedGroups.clear());
+                  widget.onGrouping!(mode);
+                }
+              },
+              itemBuilder: (context) => [
+                for (final entry in [
+                  (MessageGrouping.none, tr('No grouping')),
+                  (MessageGrouping.sender, tr('Group by sender')),
+                  (MessageGrouping.subject, tr('Group by subject')),
+                ])
+                  PopupMenuItem<MessageGrouping>(
+                    key: ValueKey('group-${entry.$1.name}'),
+                    value: entry.$1,
+                    height: 36,
+                    child: Row(
+                      children: [
+                        SizedBox(
+                          width: 20,
+                          child: mail.grouping == entry.$1 ? Icon(Icons.check, size: 16, color: scheme.primary) : null,
+                        ),
+                        const SizedBox(width: AppSpace.xs),
+                        Text(entry.$2),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ],
         ],
       ),
     );
@@ -135,7 +182,7 @@ class MessageListState extends State<MessageList> {
         title: mail.query.isNotEmpty ? tr('Nothing found') : tr('No messages'),
         line: mail.query.isNotEmpty ? tr('Try other words.') : tr('This mailbox is empty.'),
       );
-    } else {
+    } else if (mail.grouping == MessageGrouping.none) {
       final more = mail.nextPageToken.isNotEmpty;
       body = ListView.builder(
         key: const ValueKey('message-list'),
@@ -150,34 +197,115 @@ class MessageListState extends State<MessageList> {
                   : TextButton(onPressed: mail.loadMore, child: Text(tr('Load more'))),
             );
           }
-          final m = mail.messages[i];
-          final verdict = mail.mailbox == 'spam' ? null : mail.spamVerdict(m.id);
-          return MessageRow(
-            key: ValueKey('row-${m.id}'),
-            summary: m,
-            threat: verdict != null && verdict.isThreat ? verdict.level : ThreatLevel.clean,
-            cursor: i == mail.cursor,
-            open: mail.reader?.id == m.id,
-            checked: mail.checked.contains(m.id),
-            checking: mail.checked.isNotEmpty || ctrlHeld,
-            sent: mail.mailbox == 'sent' || mail.mailbox == 'drafts',
-            canArchive: mail.canDo(MailOperation.archive),
-            canTrash: mail.canDo(MailOperation.trash),
-            canStar: mail.canDo(MailOperation.star),
-            onTap: () => widget.onOpen(i),
-            onCheck: () => mail.toggleCheck(m.id),
-            onRange: () => mail.checkRange(m.id),
-            onStar: () => _rowAct(i, MailOperation.star),
-            onArchive: () => _rowAct(i, MailOperation.archive),
-            onTrash: () => _rowAct(i, MailOperation.trash),
-            onMenu: widget.onMenu == null ? null : (at) => widget.onMenu!(m.id, at),
-            drag: MailDrag(mail.rowTargets(m.id), mail.view),
-          );
+          return _buildRow(mail, i);
+        },
+      );
+      body = KeyedSubtree(key: _listKey, child: body);
+    } else {
+      final items = _buildGroupedItems(mail);
+      final more = mail.nextPageToken.isNotEmpty;
+      body = ListView.builder(
+        key: const ValueKey('message-list'),
+        controller: scroll,
+        itemCount: items.length + (more ? 1 : 0),
+        itemBuilder: (context, idx) {
+          if (idx == items.length) {
+            return SizedBox(
+              height: MessageList.rowHeight,
+              child: Center(
+                child: mail.loadingMore
+                    ? const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    : TextButton(onPressed: mail.loadMore, child: Text(tr('Load more'))),
+              ),
+            );
+          }
+          final entry = items[idx];
+          if (entry.header != null) {
+            final h = entry.header!;
+            return _GroupHeaderRow(
+              key: ValueKey('group-header-${h.key}'),
+              label: h.label,
+              count: h.count,
+              collapsed: h.collapsed,
+              onTap: () => setState(() {
+                if (!_collapsedGroups.add(h.key)) _collapsedGroups.remove(h.key);
+              }),
+            );
+          }
+          return SizedBox(height: MessageList.rowHeight, child: _buildRow(mail, entry.index!));
         },
       );
       body = KeyedSubtree(key: _listKey, child: body);
     }
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [header, Expanded(child: body)]);
+  }
+
+  Widget _buildRow(MailController mail, int i) {
+    final m = mail.messages[i];
+    final verdict = mail.mailbox == 'spam' ? null : mail.spamVerdict(m.id);
+    return MessageRow(
+      key: ValueKey('row-${m.id}'),
+      summary: m,
+      threat: verdict != null && verdict.isThreat ? verdict.level : ThreatLevel.clean,
+      cursor: i == mail.cursor,
+      open: mail.reader?.id == m.id,
+      checked: mail.checked.contains(m.id),
+      checking: mail.checked.isNotEmpty || ctrlHeld,
+      sent: mail.mailbox == 'sent' || mail.mailbox == 'drafts',
+      canArchive: mail.canDo(MailOperation.archive),
+      canTrash: mail.canDo(MailOperation.trash),
+      canStar: mail.canDo(MailOperation.star),
+      onTap: () => widget.onOpen(i),
+      onCheck: () => mail.toggleCheck(m.id),
+      onRange: () => mail.checkRange(m.id),
+      onStar: () => _rowAct(i, MailOperation.star),
+      onArchive: () => _rowAct(i, MailOperation.archive),
+      onTrash: () => _rowAct(i, MailOperation.trash),
+      onMenu: widget.onMenu == null ? null : (at) => widget.onMenu!(m.id, at),
+      drag: MailDrag(mail.rowTargets(m.id), mail.view),
+    );
+  }
+
+  List<_GroupedItem> _buildGroupedItems(MailController mail) {
+    final sent = mail.mailbox == 'sent' || mail.mailbox == 'drafts';
+    final byKey = <String, ({String label, List<int> indices})>{};
+    for (var i = 0; i < mail.messages.length; i++) {
+      final m = mail.messages[i];
+      final (key, label) = _groupKeyAndLabel(m, mail.grouping, sent: sent);
+      final existing = byKey[key];
+      if (existing != null) {
+        existing.indices.add(i);
+      } else {
+        byKey[key] = (label: label, indices: [i]);
+      }
+    }
+    final out = <_GroupedItem>[];
+    for (final entry in byKey.entries) {
+      final collapsed = _collapsedGroups.contains(entry.key);
+      out.add(_GroupedItem.header(_GroupHeader(entry.key, entry.value.label, entry.value.indices.length, collapsed)));
+      if (!collapsed) {
+        for (final idx in entry.value.indices) {
+          out.add(_GroupedItem.message(idx));
+        }
+      }
+    }
+    return out;
+  }
+
+  static final _subjectPrefix = RegExp(r'^(?:(?:re|fwd?|aw|wg)\s*:\s*)+', caseSensitive: false);
+
+  static (String, String) _groupKeyAndLabel(Summary m, MessageGrouping mode, {required bool sent}) {
+    if (mode == MessageGrouping.sender) {
+      final person = sent ? (m.to.isNotEmpty ? m.to.first : m.from) : m.from;
+      final email = person.email.trim().toLowerCase();
+      final label = person.label.trim().isNotEmpty ? person.label.trim() : tr('(unknown sender)');
+      final key = email.isNotEmpty ? email : label.toLowerCase();
+      return (key, label);
+    }
+    final stripped = m.subject.replaceFirst(_subjectPrefix, '').trim();
+    final label = stripped.isNotEmpty ? stripped : tr('(no subject)');
+    final key = stripped.isNotEmpty ? stripped.toLowerCase() : '(no-subject)';
+    return (key, label);
   }
 
   /// With rows checked the list header becomes the bulk bar (Gmail, Outlook): a tick box for all
@@ -487,6 +615,72 @@ class EmptyState extends StatelessWidget {
             if (action != null) ...[const SizedBox(height: AppSpace.md), action!],
             if (extra != null) ...[const SizedBox(height: AppSpace.lg), extra!],
           ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _GroupHeader {
+  const _GroupHeader(this.key, this.label, this.count, this.collapsed);
+  final String key;
+  final String label;
+  final int count;
+  final bool collapsed;
+}
+
+final class _GroupedItem {
+  const _GroupedItem.header(this.header) : index = null;
+  const _GroupedItem.message(this.index) : header = null;
+  final _GroupHeader? header;
+  final int? index;
+}
+
+class _GroupHeaderRow extends StatelessWidget {
+  const _GroupHeaderRow({super.key, required this.label, required this.count, required this.collapsed, required this.onTap});
+  final String label;
+  final int count;
+  final bool collapsed;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(AppSpace.sm, AppSpace.xs, AppSpace.sm, 2),
+      child: Material(
+        color: scheme.surfaceContainerHighest.withValues(alpha: .55),
+        borderRadius: BorderRadius.circular(cornerSizes(context).control),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          canRequestFocus: false,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: AppSpace.sm, vertical: 6),
+            child: Row(
+              children: [
+                Icon(collapsed ? Icons.chevron_right : Icons.expand_more, size: 18, color: scheme.onSurfaceVariant),
+                const SizedBox(width: AppSpace.xs),
+                Expanded(
+                  child: Text(
+                    label,
+                    style: text.labelLarge?.copyWith(color: scheme.onSurface),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+                const SizedBox(width: AppSpace.sm),
+                Text(
+                  '$count',
+                  style: text.labelSmall?.copyWith(
+                    color: scheme.onSurfaceVariant,
+                    fontFeatures: const [FontFeature.tabularFigures()],
+                  ),
+                ),
+              ],
+            ),
+          ),
         ),
       ),
     );

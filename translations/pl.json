@@ -745,5 +745,20 @@
   "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, pomocnik AI wybrany w Ustawienia Maprisma › AI, jest niedostępny.",
   "{0}, the AI helper chosen in Maprisma Settings › AI, is not one of them.": "{0}, pomocnik AI wybrany w Ustawienia Maprisma › AI, nie jest jednym z nich.",
   "{0}: found in Maprisma Mail's list: sign in in your browser.": "{0}: znaleziono na liście Maprisma Mail: zaloguj się w przeglądarce.",
-  "{0}: servers found in {1}.": "{0}: serwery znalezione w {1}."
+  "{0}: servers found in {1}.": "{0}: serwery znalezione w {1}.",
+  "Unsubscribed from {0}": "Wypisano z {0}",
+  "Opened unsubscribe link for {0}": "Otwarto link wypisania dla {0}",
+  "This message has no unsubscribe link.": "Ta wiadomość nie zawiera linku do wypisania się.",
+  "Could not unsubscribe: {0}": "Nie udało się wypisać: {0}",
+  "This message is from a mailing list.": "Ta wiadomość pochodzi z listy dyskusyjnej.",
+  "Unsubscribe…": "Wypisz się…",
+  "Unsubscribe from mailing list?": "Wypisać się z listy dyskusyjnej?",
+  "Send a one-click unsubscribe request to {0}?": "Wysłać żądanie wypisania jednym kliknięciem do {0}?",
+  "Open the unsubscribe link for {0}?": "Otworzyć link do wypisania dla {0}?",
+  "Unsubscribe": "Wypisz się",
+  "Group messages": "Grupuj wiadomości",
+  "No grouping": "Bez grupowania",
+  "Group by sender": "Grupuj według nadawcy",
+  "Group by subject": "Grupuj według tematu",
+  "(unknown sender)": "(nieznany nadawca)"
 }

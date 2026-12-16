@@ -745,5 +745,20 @@
   "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, l'assistente IA scelto in Impostazioni Maprisma › IA, non è disponibile.",
   "{0}, the AI helper chosen in Maprisma Settings › AI, is not one of them.": "{0}, l’assistente IA scelto in Impostazioni Maprisma › IA, non è tra questi.",
   "{0}: found in Maprisma Mail's list: sign in in your browser.": "{0}: trovato nell’elenco di Maprisma Mail: accedi nel browser.",
-  "{0}: servers found in {1}.": "{0}: server trovati in {1}."
+  "{0}: servers found in {1}.": "{0}: server trovati in {1}.",
+  "Unsubscribed from {0}": "Disiscrizione da {0} completata",
+  "Opened unsubscribe link for {0}": "Link di disiscrizione aperto per {0}",
+  "This message has no unsubscribe link.": "Questo messaggio non contiene un link di disiscrizione.",
+  "Could not unsubscribe: {0}": "Impossibile annullare l'iscrizione: {0}",
+  "This message is from a mailing list.": "Questo messaggio proviene da una mailing list.",
+  "Unsubscribe…": "Annulla iscrizione…",
+  "Unsubscribe from mailing list?": "Annullare l'iscrizione alla mailing list?",
+  "Send a one-click unsubscribe request to {0}?": "Inviare una richiesta di disiscrizione con un clic a {0}?",
+  "Open the unsubscribe link for {0}?": "Aprire il link di disiscrizione per {0}?",
+  "Unsubscribe": "Annulla iscrizione",
+  "Group messages": "Raggruppa messaggi",
+  "No grouping": "Nessun raggruppamento",
+  "Group by sender": "Raggruppa per mittente",
+  "Group by subject": "Raggruppa per oggetto",
+  "(unknown sender)": "(mittente sconosciuto)"
 }

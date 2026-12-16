@@ -31,8 +31,12 @@ final class FakeMessage {
     this.replyToName = '',
     this.headers = const [],
     this.links = const [],
+    this.unsubscribe,
   });
   final String id, subject, fromName, fromEmail, body, to, cc, bcc, replyToEmail, replyToName;
+
+  /// Optional `List-Unsubscribe` payload (`{'urls': [...], 'mailto': [...], 'oneClick': true}`).
+  final Map<String, Object?>? unsubscribe;
 
   /// Optional RFC 5322 headers (`[{'name': ..., 'value': ...}]`) returned in `reader.open`.
   final List<Map<String, String>> headers;
@@ -70,6 +74,7 @@ final class FakeMailBackend implements RpcCaller {
   final callParams = <Map<String, Object?>>[];
   final outbox = <String, List<Map<String, dynamic>>>{};
   final sentRaw = <String>[];
+  final unsubscribedUrls = <String>[];
 
   /// Local files `attachment.read` reads (path → bytes); `attachment.store` writes into [stored].
   final localFiles = <String, List<int>>{};
@@ -476,9 +481,25 @@ final class FakeMailBackend implements RpcCaller {
             ],
           },
           'nativeRender': render,
+          if (m.unsubscribe != null) 'unsubscribe': m.unsubscribe,
+        };
+      case 'mail.read':
+        final id = asText(params['account']);
+        final found = _find(id, asText(params['id']));
+        if (found == null) throw RpcError(-32000, 'reader_not_found', method);
+        final (folder, m) = found;
+        return {
+          'accountId': id,
+          'message': {
+            'summary': summary(id, folder, m),
+            if (m.unsubscribe != null) 'unsubscribe': m.unsubscribe,
+          },
         };
       case 'public.image':
         return {'data': 'data:image/png;base64,iVBORw0KGgo='};
+      case 'public.unsubscribe':
+        unsubscribedUrls.add(asText(params['url']));
+        return {'ok': true};
       case 'mail.act':
         final id = asText(params['account']);
         final op = asText(params['operation']);

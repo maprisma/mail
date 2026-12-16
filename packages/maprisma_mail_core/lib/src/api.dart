@@ -123,6 +123,9 @@ final class MailApi {
     return RegExp(r'^data:image/(png|jpeg|gif|webp|bmp);base64,').hasMatch(data) ? data : '';
   }
 
+  /// Submits an RFC 8058 one-click HTTP POST unsubscribe request through the backend.
+  Future<Map<String, dynamic>> publicUnsubscribe(String url) => _map('public.unsubscribe', {'url': url});
+
   // --- conversations ---------------------------------------------------------------------------
   /// The conversation rail for [thread] ({id, memberIds}) and the member summaries known.
   Future<Map<String, dynamic>> accountConversation({

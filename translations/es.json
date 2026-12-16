@@ -745,5 +745,20 @@
   "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, el asistente de IA elegido en Ajustes de Maprisma › IA, no está disponible.",
   "{0}, the AI helper chosen in Maprisma Settings › AI, is not one of them.": "{0}, el asistente de IA elegido en Ajustes de Maprisma › IA, no es uno de ellos.",
   "{0}: found in Maprisma Mail's list: sign in in your browser.": "{0}: encontrado en la lista de Maprisma Mail: inicia sesión en tu navegador.",
-  "{0}: servers found in {1}.": "{0}: servidores encontrados en {1}."
+  "{0}: servers found in {1}.": "{0}: servidores encontrados en {1}.",
+  "Unsubscribed from {0}": "Suscripción cancelada en {0}",
+  "Opened unsubscribe link for {0}": "Enlace de baja abierto para {0}",
+  "This message has no unsubscribe link.": "Este mensaje no tiene enlace para darse de baja.",
+  "Could not unsubscribe: {0}": "No se pudo cancelar la suscripción: {0}",
+  "This message is from a mailing list.": "Este mensaje proviene de una lista de correo.",
+  "Unsubscribe…": "Darse de baja…",
+  "Unsubscribe from mailing list?": "¿Darse de baja de la lista de correo?",
+  "Send a one-click unsubscribe request to {0}?": "¿Enviar una solicitud de baja con un clic a {0}?",
+  "Open the unsubscribe link for {0}?": "¿Abrir el enlace de baja para {0}?",
+  "Unsubscribe": "Darse de baja",
+  "Group messages": "Agrupar mensajes",
+  "No grouping": "Sin agrupación",
+  "Group by sender": "Agrupar por remitente",
+  "Group by subject": "Agrupar por asunto",
+  "(unknown sender)": "(remitente desconocido)"
 }

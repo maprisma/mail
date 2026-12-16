@@ -28,6 +28,7 @@ class ReaderView extends StatelessWidget {
     this.onSummarize,
     this.onAsk,
     this.onReportPhishing,
+    this.onUnsubscribe,
     this.onEditDraft,
     this.onDeleteDraft,
     this.aiPanel,
@@ -45,6 +46,9 @@ class ReaderView extends StatelessWidget {
 
   /// Opens the external spam & phishing reporting dialog.
   final VoidCallback? onReportPhishing;
+
+  /// Unsubscribes from the mailing list of the open message.
+  final VoidCallback? onUnsubscribe;
 
   /// Opens a saved draft in the composer for editing.
   final VoidCallback? onEditDraft;
@@ -177,6 +181,16 @@ class ReaderView extends StatelessWidget {
               : TextButton(key: const ValueKey('load-images'), onPressed: mail.loadImages, child: Text(tr('Load pictures'))),
         ),
       if (fellBack && reader.hasHtml) _Notice(icon: Icons.info_outline, text: tr('This message cannot be drawn this way; it is shown as text.')),
+      if (onUnsubscribe != null &&
+          !inSpam &&
+          !(s?.isSent == true || s?.isDraft == true) &&
+          (reader.unsubscribe.isNotEmpty || (mail.unsubscribeInfo(reader.id)?.isNotEmpty ?? false)))
+        _Notice(
+          key: const ValueKey('unsubscribe-notice'),
+          icon: Icons.unsubscribe_outlined,
+          text: tr('This message is from a mailing list.'),
+          action: TextButton(key: const ValueKey('reader-unsubscribe'), onPressed: onUnsubscribe, child: Text(tr('Unsubscribe…'))),
+        ),
     ];
     final rail = reader.showsRail ? _Rail(mail: mail, reader: reader) : null;
     final body = reader.loading && reader.view.isEmpty

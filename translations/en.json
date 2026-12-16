@@ -499,5 +499,20 @@
   "{0} → {1}…": "{0} → {1}…",
   "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.": "{0}, the AI helper chosen in Maprisma Settings › AI, is not available.",
   "{0}, the AI helper chosen in Maprisma Settings › AI, is not one of them.": "{0}, the AI helper chosen in Maprisma Settings › AI, is not one of them.",
-  "{0}: servers found in {1}.": "{0}: servers found in {1}."
+  "{0}: servers found in {1}.": "{0}: servers found in {1}.",
+  "Unsubscribed from {0}": "Unsubscribed from {0}",
+  "Opened unsubscribe link for {0}": "Opened unsubscribe link for {0}",
+  "This message has no unsubscribe link.": "This message has no unsubscribe link.",
+  "Could not unsubscribe: {0}": "Could not unsubscribe: {0}",
+  "This message is from a mailing list.": "This message is from a mailing list.",
+  "Unsubscribe…": "Unsubscribe…",
+  "Unsubscribe from mailing list?": "Unsubscribe from mailing list?",
+  "Send a one-click unsubscribe request to {0}?": "Send a one-click unsubscribe request to {0}?",
+  "Open the unsubscribe link for {0}?": "Open the unsubscribe link for {0}?",
+  "Unsubscribe": "Unsubscribe",
+  "Group messages": "Group messages",
+  "No grouping": "No grouping",
+  "Group by sender": "Group by sender",
+  "Group by subject": "Group by subject",
+  "(unknown sender)": "(unknown sender)"
 }

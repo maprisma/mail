@@ -88,10 +88,12 @@ class MailHomeState extends State<MailHome> {
   MailAi? get ai => widget.services.ai;
 
   ReaderMode get mode => ReaderMode.values.byName(widget.settings['reader_mode'] as String? ?? 'reading');
+  MessageGrouping get grouping => MessageGrouping.values.byName(widget.settings['message_grouping'] as String? ?? 'none');
 
   @override
   void initState() {
     super.initState();
+    mail.grouping = grouping;
     HardwareKeyboard.instance.addHandler(_key);
     widget.listenable.addListener(_changed);
     final a = ai;
@@ -238,6 +240,41 @@ class MailHomeState extends State<MailHome> {
           : null,
     );
     if (ok && mounted) _launchUrl(inspection.url);
+  }
+
+  /// Confirms and executes mailing-list unsubscribe for [messageId].
+  Future<void> confirmUnsubscribe(String messageId) async {
+    final info = await mail.loadUnsubscribeInfo(messageId);
+    if (!mounted) return;
+    if (info.isEmpty) {
+      mail.tell('unsubscribe_unavailable', []);
+      return;
+    }
+    final dest = info.targetLabel;
+    final oneClick = info.oneClick && info.primaryUrl.isNotEmpty;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        key: const ValueKey('unsubscribe-dialog'),
+        title: Text(tr('Unsubscribe from mailing list?')),
+        content: Text(
+          oneClick
+              ? trf('Send a one-click unsubscribe request to {0}?', [dest])
+              : trf('Open the unsubscribe link for {0}?', [dest]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tr('Cancel'))),
+          FilledButton(
+            key: const ValueKey('unsubscribe-confirm'),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(tr('Unsubscribe')),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted) {
+      await mail.unsubscribe(messageId);
+    }
   }
 
   /// Opens the external spam & phishing reporting dialog (web URL portals + reviewable forward draft).
@@ -442,6 +479,11 @@ class MailHomeState extends State<MailHome> {
     final read = mail.readFor(ids), star = mail.starFor(ids);
     final singleSummary = (single != null && index >= 0 && index < mail.messages.length) ? mail.messages[index] : null;
     final singleSender = (singleSummary != null && !singleSummary.isSent) ? singleSummary.from.email : '';
+    final singleVerdict = single == null ? null : mail.spamVerdict(single);
+    final isReceived = single != null && mail.mailbox != 'sent' && mail.mailbox != 'drafts' && !(singleSummary?.isSent == true || singleSummary?.isDraft == true);
+    final isAffected = mail.mailbox == 'spam' || (singleVerdict != null && singleVerdict.isThreat);
+    final anyAffected = mail.mailbox == 'spam' || ids.any((id) => mail.spamVerdict(id)?.isThreat == true);
+    final unsubInfo = single == null ? null : mail.unsubscribeInfo(single);
     // Reply, Forward, Summarise act on the open message: only when [single] is the one that
     // opened (another click, a key or a switch meanwhile wins; nothing is sent to the wrong one).
     final view = mail.view;
@@ -490,19 +532,23 @@ class MailHomeState extends State<MailHome> {
       if (mail.canMove) item('move', Icons.drive_file_move_outlined, tr('Move to…'), 'v', () => unawaited(moveDialog(ids))),
       if (mail.canDo(MailOperation.trash)) item('trash', Icons.delete_outline, tr('Move to the trash'), 'd', () => unawaited(mail.act(MailOperation.trash, ids: ids)), danger: true),
       if (mail.canDo(MailOperation.spam)) item('spam', Icons.report_outlined, tr('Report spam'), null, () => unawaited(mail.act(MailOperation.spam, ids: ids)), danger: true),
-      if (single != null && mail.mailbox != 'sent' && mail.mailbox != 'drafts' && !(singleSummary?.isSent == true || singleSummary?.isDraft == true))
+      if (isReceived && (unsubInfo == null || unsubInfo.isNotEmpty))
+        item('unsubscribe', Icons.unsubscribe_outlined, tr('Unsubscribe…'), null, () => unawaited(openThen(() => confirmUnsubscribe(single)))),
+      if (isReceived && isAffected)
         item('report-phishing', Icons.flag_outlined, tr('Report phishing…'), null, () {
           if (mail.view == view) unawaited(reportPhishing(single));
         }),
-      if (mail.canMarkNotSpam || (single != null && mail.spamVerdict(single)?.isThreat == true))
+      if (mail.canMarkNotSpam || anyAffected)
         item('not-spam', Icons.verified_user_outlined, tr('Not spam'), null, () => unawaited(mail.markNotSpam(ids: ids))),
-      if (singleSender.isNotEmpty && mail.spamFilter != null) ...[
-        item('trust-sender', Icons.check_circle_outline, tr('Trust sender'), null, () {
-          if (mail.view == view) mail.trustSender(singleSender, messageId: single);
-        }),
-        item('block-sender', Icons.block_outlined, tr('Block sender'), null, () {
-          if (mail.view == view) unawaited(mail.blockSender(singleSender, messageId: single));
-        }, danger: true),
+      if (singleSender.isNotEmpty && mail.spamFilter != null && isAffected) ...[
+        if (!matchesSenderRules(singleSender, mail.spamFilter!.trustedSenders))
+          item('trust-sender', Icons.check_circle_outline, tr('Trust sender'), null, () {
+            if (mail.view == view) mail.trustSender(singleSender, messageId: single);
+          }),
+        if (!matchesSenderRules(singleSender, mail.spamFilter!.blockedSenders))
+          item('block-sender', Icons.block_outlined, tr('Block sender'), null, () {
+            if (mail.view == view) unawaited(mail.blockSender(singleSender, messageId: single));
+          }, danger: true),
       ],
       line,
       read == MailOperation.read
@@ -1010,6 +1056,10 @@ class MailHomeState extends State<MailHome> {
       final Widget list = KeyedSubtree(key: const ValueKey('list-pane'), child: MessageList(
         key: listPane,
         mail: mail,
+        onGrouping: (g) {
+          mail.setGrouping(g);
+          widget.onSetting('message_grouping', g.name);
+        },
         onMenu: (id, at) => unawaited(rowMenu(id, at)),
         onMove: (ids) => unawaited(moveDialog(ids)),
         onOpen: (i) {
@@ -1140,6 +1190,7 @@ class MailHomeState extends State<MailHome> {
         onSummarize: ai == null ? null : () => unawaited(summarize()),
         onAsk: ai == null ? null : toggleAsk,
         onReportPhishing: (r.summary?.isSent == true || r.summary?.isDraft == true) ? null : () => unawaited(reportPhishing(r.id)),
+        onUnsubscribe: (r.summary?.isSent == true || r.summary?.isDraft == true) ? null : () => unawaited(confirmUnsubscribe(r.id)),
         aiPanel: _summaryCard(),
         askSheet: _askSheet(scope: AskScope.thread),
         scroll: readerScroll,

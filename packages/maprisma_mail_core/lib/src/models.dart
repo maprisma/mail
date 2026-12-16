@@ -202,6 +202,53 @@ enum DraftKind { fresh, reply, replyAll, forward }
 /// How a message is shown: the cleaned reading view, the original layout, or plain text.
 enum ReaderMode { reading, original, plain }
 
+/// How the message list is grouped: flat (none), by sender, or by normalized subject.
+enum MessageGrouping { none, sender, subject }
+
+/// Parsed `List-Unsubscribe` / `List-Unsubscribe-Post` metadata for a received message.
+final class UnsubscribeInfo {
+  const UnsubscribeInfo({this.urls = const [], this.mailto = const [], this.oneClick = false});
+
+  factory UnsubscribeInfo.from(Object? value) {
+    final m = asMap(value);
+    if (m.isEmpty) return const UnsubscribeInfo();
+    final urls = <String>[
+      for (final u in asList(m['urls']))
+        if (asText(u).trim().isNotEmpty) asText(u).trim(),
+    ];
+    final mailto = <String>[
+      for (final addr in asList(m['mailto']))
+        if (asText(addr).trim().isNotEmpty) asText(addr).trim(),
+    ];
+    return UnsubscribeInfo(
+      urls: urls,
+      mailto: mailto,
+      oneClick: m['oneClick'] == true || m['one_click'] == true,
+    );
+  }
+
+  final List<String> urls;
+  final List<String> mailto;
+  final bool oneClick;
+
+  bool get isEmpty => urls.isEmpty && mailto.isEmpty;
+  bool get isNotEmpty => !isEmpty;
+  String get primaryUrl => urls.isNotEmpty ? urls.first : '';
+  String get primaryMailto => mailto.isNotEmpty ? mailto.first : '';
+
+  /// Human-readable destination for confirmation prompts (host for URLs, address for mailto).
+  String get targetLabel {
+    if (primaryUrl.isNotEmpty) {
+      final host = Uri.tryParse(primaryUrl)?.host ?? '';
+      return host.isNotEmpty ? host : primaryUrl;
+    }
+    if (primaryMailto.isNotEmpty) {
+      return primaryMailto.replaceFirst(RegExp(r'^mailto:', caseSensitive: false), '').split('?').first;
+    }
+    return '';
+  }
+}
+
 /// A node of the backend's safe document tree (root, element, text): no HTML ever reaches
 /// the app; the tree only holds allowed elements and attributes.
 final class DocNode {

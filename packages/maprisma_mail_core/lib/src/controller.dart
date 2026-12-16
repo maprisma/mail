@@ -33,6 +33,7 @@ final class ReaderState {
   Map<String, dynamic> view = const {};
   bool imagesLoaded = false, imagesLoading = false;
   Map<String, dynamic> conversation = const {};
+  UnsubscribeInfo? _unsubscribeOverride;
 
   Summary? get summary => view['nativeSummary'] is Map ? Summary(asMap(view['nativeSummary'])) : null;
   Map<String, dynamic> get render => asMap(view['nativeRender']);
@@ -41,6 +42,7 @@ final class ReaderState {
   int get blockedImages => render['blockedImages'] is int ? render['blockedImages'] as int : 0;
   List<String> get remoteImageSources => [for (final s in asList(render['remoteImageSources'])) asText(s)];
   List<Map<String, dynamic>> get attachments => [for (final a in asList(asMap(view['nativeContent'])['attachments'])) asMap(a)];
+  UnsubscribeInfo get unsubscribe => _unsubscribeOverride ?? UnsubscribeInfo.from(view['unsubscribe'] ?? asMap(view['nativeContent'])['unsubscribe']);
 
   /// The document for [mode], or null (plain text then).
   DocNode? document(ReaderMode mode) {
@@ -100,8 +102,10 @@ final class MailController extends Notifier {
   final _rescanPending = <String>{};
   final _lastFingerprints = <String, String>{};
   final _gmailTickets = <String, Completer<Map<String, dynamic>>>{};
+  final _unsubscribeCache = <String, UnsubscribeInfo>{};
   bool _disposed = false;
   bool scanningSpam = false;
+  MessageGrouping grouping = MessageGrouping.none;
   int pageSize;
 
   /// Seconds a sent message waits in the outbox (Undo send, Alt+Z) — 0 to 60.
@@ -548,6 +552,11 @@ final class MailController extends Notifier {
       state
         ..view = view
         ..loading = false;
+      if (state.unsubscribe.isNotEmpty) {
+        _unsubscribeCache['${a.id}:$target'] = state.unsubscribe;
+      } else if (view['unsubscribe'] == null && mailbox != 'sent' && mailbox != 'drafts') {
+        unawaited(loadUnsubscribeInfo(target, accountId: a.id).catchError((_) => const UnsubscribeInfo()));
+      }
       notify();
       final summary = state.summary ?? messages.where((m) => m.id == target).firstOrNull;
       if (summary != null && summary.unread) unawaited(act(MailOperation.read, ids: [target], quiet: true));
@@ -1127,6 +1136,85 @@ final class MailController extends Notifier {
     } else {
       notify();
     }
+  }
+
+  /// Sets the message list grouping mode (none, sender, or subject).
+  void setGrouping(MessageGrouping mode) {
+    if (grouping == mode) return;
+    grouping = mode;
+    notify();
+  }
+
+  /// Cached `List-Unsubscribe` metadata for [messageId] if already loaded, else null.
+  UnsubscribeInfo? unsubscribeInfo(String messageId, {String? accountId}) {
+    final acc = accountId ?? activeId;
+    if (acc.isEmpty) return null;
+    final cached = _unsubscribeCache['$acc:$messageId'];
+    if (cached != null) return cached;
+    if (acc == activeId && reader?.id == messageId && !reader!.loading && reader!.unsubscribe.isNotEmpty) {
+      return reader!.unsubscribe;
+    }
+    return null;
+  }
+
+  /// Loads `List-Unsubscribe` metadata for [messageId] (from cache, open reader, or `mail.read`).
+  Future<UnsubscribeInfo> loadUnsubscribeInfo(String messageId, {String? accountId}) async {
+    final acc = accountId ?? activeId;
+    if (acc.isEmpty) return const UnsubscribeInfo();
+    final key = '$acc:$messageId';
+    final cached = _unsubscribeCache[key];
+    if (cached != null) return cached;
+    if (acc == activeId && reader?.id == messageId && !reader!.loading && reader!.unsubscribe.isNotEmpty) {
+      _unsubscribeCache[key] = reader!.unsubscribe;
+      return reader!.unsubscribe;
+    }
+    try {
+      final res = await api.mailRead(acc, messageId);
+      final info = UnsubscribeInfo.from(asMap(res['message'])['unsubscribe']);
+      _unsubscribeCache[key] = info;
+      if (!_disposed && acc == activeId && reader?.id == messageId) {
+        reader!._unsubscribeOverride = info;
+        notify();
+      }
+      return info;
+    } on Object {
+      return const UnsubscribeInfo();
+    }
+  }
+
+  /// Unsubscribes from the mailing list of [messageId] using RFC 8058 one-click POST when
+  /// supported, or by opening the `List-Unsubscribe` URL / `mailto:` link externally.
+  Future<bool> unsubscribe(String messageId) async {
+    final a = account;
+    if (a == null) return false;
+    final info = await loadUnsubscribeInfo(messageId, accountId: a.id);
+    if (info.isEmpty) {
+      tell('unsubscribe_unavailable', []);
+      return false;
+    }
+    if (info.oneClick && info.primaryUrl.isNotEmpty) {
+      try {
+        await api.publicUnsubscribe(info.primaryUrl);
+        tell('unsubscribed', [info.targetLabel]);
+        return true;
+      } on RpcError catch (e) {
+        tell('unsubscribe_failed', [e.message], true);
+        return false;
+      }
+    }
+    if (info.primaryUrl.isNotEmpty) {
+      await openExternal(info.primaryUrl);
+      tell('unsubscribe_opened', [info.targetLabel]);
+      return true;
+    }
+    if (info.primaryMailto.isNotEmpty) {
+      final uri = info.primaryMailto.toLowerCase().startsWith('mailto:') ? info.primaryMailto : 'mailto:${info.primaryMailto}';
+      await openExternal(uri);
+      tell('unsubscribe_opened', [info.targetLabel]);
+      return true;
+    }
+    tell('unsubscribe_unavailable', []);
+    return false;
   }
 
   /// Prepares external phishing/spam reporting context (accountId, summary, view, verdict, and
