@@ -334,6 +334,8 @@ class MailHomeState extends State<MailHome> {
     final open = widget.openUrl;
     if (open != null) {
       open(url);
+    } else if (Platform.isWindows) {
+      Process.start('rundll32.exe', ['url.dll,FileProtocolHandler', url], mode: ProcessStartMode.detached).ignore();
     } else {
       Process.start('xdg-open', [url], mode: ProcessStartMode.detached).ignore();
     }

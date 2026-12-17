@@ -132,7 +132,11 @@ final class MailController extends Notifier {
   final AttachmentApp? Function(String typeKey)? attachmentAppFor;
 
   static Future<void> _xdgOpen(String path) async {
-    await Process.start('xdg-open', [path], mode: ProcessStartMode.detached);
+    if (Platform.isWindows) {
+      await Process.start('rundll32.exe', ['url.dll,FileProtocolHandler', path], mode: ProcessStartMode.detached);
+    } else {
+      await Process.start('xdg-open', [path], mode: ProcessStartMode.detached);
+    }
   }
 
   /// At most this much in a draft's attachments together (omamail composes up to 32 MB of

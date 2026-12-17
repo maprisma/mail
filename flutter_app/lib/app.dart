@@ -59,7 +59,7 @@ class MailApp extends StatefulWidget {
   State<MailApp> createState() => MailAppState();
 }
 
-class MailAppState extends State<MailApp> {
+class MailAppState extends State<MailApp> with WidgetsBindingObserver {
   late final WindowChannelApi window = widget.window ?? appWindow;
   late Map<String, dynamic> settings = widget.services.settings.read();
   late final MailListenable listenable = MailListenable(widget.services.mail);
@@ -139,6 +139,7 @@ class MailAppState extends State<MailApp> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     configureLanguage(settings['language'] as String?);
     _updates = UpdaterStarter(
       given: widget.updater,
@@ -193,7 +194,15 @@ class MailAppState extends State<MailApp> {
   }
 
   @override
+  void didChangePlatformBrightness() {
+    if (!mounted) return;
+    setState(() {});
+    if ((look['colors'] as Map?)?.isEmpty ?? true) _titlebar();
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     esc.detach();
     _shots.detach();
     listenable.removeListener(_mailChanged);

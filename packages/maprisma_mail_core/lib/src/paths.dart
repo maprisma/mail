@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:maprisma_core_kit/files.dart'
+    show userHome, xdgCacheHome, xdgConfigHome, xdgStateHome;
 import 'package:path/path.dart' as p;
 
 /// Where Maprisma Mail keeps its things. The backend gets its own XDG roots so that omamail's
@@ -14,20 +16,15 @@ import 'package:path/path.dart' as p;
 final class MailPaths {
   MailPaths({required this.home, required this.config, required this.cache, required this.state});
 
-  /// From the environment (XDG_*_HOME when absolute, else the defaults under HOME).
+  /// From the environment (XDG_*_HOME when absolute, else the defaults under HOME / APPDATA).
   factory MailPaths.fromEnvironment([Map<String, String>? environment]) {
     final env = environment ?? Platform.environment;
-    final home = env['HOME'] ?? '/';
-    String root(String key, String fallback) {
-      final v = env[key];
-      return v != null && v.isNotEmpty && p.isAbsolute(v) ? v : p.join(home, fallback);
-    }
-
+    final home = userHome(env);
     return MailPaths(
       home: home,
-      config: p.join(root('XDG_CONFIG_HOME', '.config'), 'maprisma-mail'),
-      cache: p.join(root('XDG_CACHE_HOME', '.cache'), 'maprisma-mail'),
-      state: p.join(root('XDG_STATE_HOME', '.local/state'), 'maprisma-mail'),
+      config: p.join(xdgConfigHome(env), 'maprisma-mail'),
+      cache: p.join(xdgCacheHome(env), 'maprisma-mail'),
+      state: p.join(xdgStateHome(env), 'maprisma-mail'),
     );
   }
 
@@ -52,7 +49,7 @@ final class MailPaths {
       final d = Directory(dir);
       if (!d.existsSync()) {
         d.createSync(recursive: true);
-        Process.runSync('chmod', ['700', dir]);
+        if (!Platform.isWindows) Process.runSync('chmod', ['700', dir]);
       }
     }
   }
@@ -74,10 +71,11 @@ String? findBackend({Map<String, String>? environment, String? executable, Strin
   final explicit = env['MAPRISMA_MAIL_BACKEND'];
   if (explicit != null && explicit.isNotEmpty) return File(explicit).existsSync() ? explicit : null;
   final exe = executable ?? Platform.resolvedExecutable;
+  final binName = Platform.isWindows ? 'omamail.exe' : 'omamail';
   final candidates = [
-    p.join(p.dirname(exe), 'bin', 'omamail'),
-    p.join(p.dirname(exe), 'omamail'),
-    if (sourceRoot != null) p.join(sourceRoot, 'build', 'backend', 'omamail'),
+    p.join(p.dirname(exe), 'bin', binName),
+    p.join(p.dirname(exe), binName),
+    if (sourceRoot != null) p.join(sourceRoot, 'build', 'backend', binName),
   ];
   for (final c in candidates) {
     if (File(c).existsSync()) return c;
