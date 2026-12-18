@@ -23,6 +23,7 @@ String newProposalId() => List.generate(16, (_) => _random.nextInt(256).toRadixS
 
 /// Appends one entry for app "mail". [stateHome] is XDG_STATE_HOME (or ~/.local/state).
 void appendMailAiLog(String stateHome, {required String op, required String action, required String target, required String result}) {
+  if (!Platform.isLinux) return;
   final dir = p.join(stateHome, 'maprisma-ai');
   final path = p.join(dir, 'actions.jsonl');
   try {

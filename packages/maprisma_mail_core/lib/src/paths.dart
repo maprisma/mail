@@ -33,11 +33,15 @@ final class MailPaths {
   String get settingsFile => p.join(config, 'settings.json');
   String get spamFilterFile => p.join(state, 'spam-filter.json');
 
-  /// The backend's XDG roots (it appends `omamail`).
+  /// The backend's XDG/Windows roots (it appends `omamail`).
   Map<String, String> get backendEnvironment => {
         'XDG_CONFIG_HOME': config,
         'XDG_CACHE_HOME': cache,
         'XDG_STATE_HOME': state,
+        if (Platform.isWindows) ...{
+          'APPDATA': config,
+          'LOCALAPPDATA': state,
+        },
       };
 
   String get backendConfig => p.join(config, 'omamail');

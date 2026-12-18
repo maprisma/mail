@@ -26,12 +26,14 @@ jobs:
         shell: pwsh
         run: |
           $ver = (Get-Content backend-version -Raw).Trim()
-          git clone --depth 1 --branch "v$ver" https://github.com/huacnlee/omamail.git omamail-src 2>$null
+          if (Test-Path omamail-src) { Remove-Item -Recurse -Force omamail-src }
+          git clone --depth 1 --branch "v$ver" https://github.com/huacnlee/omamail.git omamail-src
           if ($LASTEXITCODE -ne 0) {
+            if (Test-Path omamail-src) { Remove-Item -Recurse -Force omamail-src }
             git clone --depth 1 --branch "$ver" https://github.com/huacnlee/omamail.git omamail-src
           }
           Push-Location omamail-src
-          cargo build --release
+          cargo build --locked --release --no-default-features --features standalone --bin omamail
           Pop-Location
 
       - name: Build Windows app
@@ -46,6 +48,9 @@ jobs:
           $rel = "flutter_app\build\windows\x64\runner\Release"
           New-Item -ItemType Directory -Force -Path "$rel\bin" | Out-Null
           Copy-Item "omamail-src\target\release\omamail.exe" "$rel\bin\omamail.exe"
+          if (Test-Path "omamail-src\LICENSE") {
+            Copy-Item "omamail-src\LICENSE" "$rel\omamail-LICENSE"
+          }
           $out = "Maprisma-Mail-Windows-x64.zip"
           Compress-Archive -Path "$rel\*" -DestinationPath $out -Force
 

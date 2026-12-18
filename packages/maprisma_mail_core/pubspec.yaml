@@ -10,7 +10,7 @@ dependencies:
       url: https://github.com/maprisma/maprisma-kit.git
       path: packages/maprisma_core_kit
       tag_pattern: v{{version}}
-    version: ^0.8.9
+    version: ^0.8.11
   path: ^1.9.1
   ffi: ^2.2.0
 dev_dependencies:
