@@ -82,6 +82,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     },
   );
   Map<String, dynamic> get look => _looks.look;
+  GlobalSkinWatcher? _globalSkin;
   String _title = '';
   bool _busy = false;
   /// What the runner was told about Settings › Keep checking … (null: nothing yet).
@@ -130,10 +131,12 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     processRunner: widget.windowProcessRunner,
   );
 
+  String get _effectiveSkin => resolveAppSkin(settings[skinKey] as String?, globalSkin: _globalSkin?.value);
+
   /// The title bar follows the palette (dark or light).
   late final _titlebarSync = TitlebarSync(
     window: window,
-    theme: (platform) => appTheme(platform, look['colors'] as Map? ?? {}, 12, fonts: look['fonts'] as Map?, skin: settings[skinKey] as String?),
+    theme: (platform) => appTheme(platform, look['colors'] as Map? ?? {}, 12, fonts: look['fonts'] as Map?, skin: _effectiveSkin),
   );
 
   @override
@@ -189,6 +192,9 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     _windowSize.start();
     listenable.addListener(_mailChanged);
     _looks.start();
+    if (widget.relook != null) {
+      _globalSkin = GlobalSkinWatcher()..addListener(_titlebar);
+    }
     _titlebar();
     _mailChanged();
   }
@@ -211,6 +217,8 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     _windowSize.dispose();
     _windowPlace.dispose();
     _looks.dispose();
+    _globalSkin?.removeListener(_titlebar);
+    _globalSkin?.dispose();
     _updates.dispose();
     _events.dispose();
     super.dispose();
@@ -292,9 +300,12 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     final radius = cornerRadius(settings['corners'] as String? ?? 'desktop', look['rounding'] as int?);
-    final style = _looks.windowStyle;
-    if (style == null) return _app(context, radius, 1);
-    return ValueListenableBuilder<double>(valueListenable: style, builder: (context, alpha, _) => _app(context, radius, alpha));
+    final listenables = <Listenable>[?_looks.windowStyle, ?_globalSkin];
+    if (listenables.isEmpty) return _app(context, radius, 1);
+    return ListenableBuilder(
+      listenable: Listenable.merge(listenables),
+      builder: (context, _) => _app(context, radius, _looks.windowStyle?.value ?? 1),
+    );
   }
 
   Widget _app(BuildContext context, double radius, double alpha) {
@@ -314,7 +325,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
           look['colors'] as Map? ?? {},
           radius,
           fonts: look['fonts'] as Map?,
-          skin: settings[skinKey] as String?,
+          skin: _effectiveSkin,
         ),
         alpha,
       ),

@@ -8,6 +8,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:maprisma_core_kit/files.dart';
+import 'package:maprisma_core_kit/skin.dart' show followSkin, normalizeAppSkin, perAppSkins;
 import 'package:path/path.dart' as p;
 
 import 'attachment_apps.dart';
@@ -15,7 +16,7 @@ import 'attachment_apps.dart';
 const settingDefaults = <String, Object?>{
   'language': 'auto',
   'corners': 'desktop',
-  'skin': 'native',
+  'skin': followSkin,
   'screenshot_key': true,
   'reader_mode': 'reading',
   'message_grouping': 'none',
@@ -52,6 +53,7 @@ final class SettingsStore {
       final v = raw[key];
       out[key] = valid(key, v) ? v : fallback;
     });
+    if (raw['skin'] is String) out['skin'] = normalizeAppSkin(raw['skin'] as String);
     if (out['corners'] == 'windows') out['corners'] = 'desktop';
     return out;
   }
@@ -59,7 +61,7 @@ final class SettingsStore {
   static bool valid(String key, Object? v) => switch (key) {
         'language' => v is String && const {'auto', 'en', 'de', 'fr', 'es', 'it', 'pt', 'nl', 'pl'}.contains(v),
         'corners' => v is String && const {'desktop', 'windows', 'slight', 'rounded', 'square'}.contains(v),
-        'skin' => v is String && const {'native', 'synthwave', 'cozy', 'terminal', 'disco', 'zen'}.contains(v),
+        'skin' => v is String && perAppSkins.contains(v),
         'screenshot_key' => v is bool,
         'reader_mode' => v is String && const {'reading', 'original', 'plain'}.contains(v),
         'message_grouping' => v is String && const {'none', 'sender', 'subject'}.contains(v),
@@ -123,11 +125,11 @@ final class SettingsStore {
   Map<String, dynamic> _raw() => _rawOrNull() ?? {};
 
   /// Sets [key] (refusing a value that is not valid for it) and writes the file.
-  /// Saving `'native'` for `'skin'` removes the key from disk so the default stays clean.
+  /// Saving `'follow'` for `'skin'` removes the key from disk so the default stays clean.
   /// Refuses to overwrite an existing file that cannot be read (so a corrupt or refused file
   /// stays fail-closed instead of being reset to defaults).
   void set(String key, Object? value) {
-    final removeSkin = key == 'skin' && (value == null || value == 'native');
+    final removeSkin = key == 'skin' && (value == null || value == followSkin);
     if (!removeSkin && !valid(key, value)) throw ArgumentError.value(value, key);
     final dir = p.dirname(file);
     final name = p.basename(file);

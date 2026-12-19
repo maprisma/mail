@@ -71,24 +71,33 @@ void main() {
     expect((glassy.cardTheme.shape! as RoundedRectangleBorder).side.width, 1.5);
   });
 
-  test('SettingsStore persists non-native skin and omits skin key when saving native', () {
+  test('SettingsStore defaults to follow, persists non-follow skin, and omits skin key when saving follow', () {
     final dir = Directory.systemTemp.createTempSync('mail-skin-');
     addTearDown(() => dir.deleteSync(recursive: true));
     final file = File('${dir.path}/settings.json');
     final store = SettingsStore(file.path);
 
-    expect(store.read()[skinKey], 'native');
+    expect(store.read()[skinKey], 'follow');
     store.set(skinKey, 'disco');
     expect(store.read()[skinKey], 'disco');
     expect((jsonDecode(file.readAsStringSync()) as Map)[skinKey], 'disco');
 
     store.set(skinKey, 'native');
     expect(store.read()[skinKey], 'native');
+    expect((jsonDecode(file.readAsStringSync()) as Map)[skinKey], 'native');
+
+    store.set(skinKey, 'follow');
+    expect(store.read()[skinKey], 'follow');
     expect((jsonDecode(file.readAsStringSync()) as Map).containsKey(skinKey), isFalse);
 
     file.writeAsStringSync('{"skin": "invalid"}');
     expect(store.read()[skinKey], 'native');
     expect(() => store.set(skinKey, 'invalid'), throwsArgumentError);
+
+    expect(normalizeAppSkin(null), followSkin);
+    expect(resolveAppSkin(null, globalSkin: 'cozy'), 'cozy');
+    expect(resolveAppSkin('follow', globalSkin: 'synthwave'), 'synthwave');
+    expect(resolveAppSkin('native', globalSkin: 'cozy'), 'native');
   });
 
   testWidgets('Settings page changes skin live and persists it', (tester) async {
