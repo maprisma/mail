@@ -1,6 +1,6 @@
 [package]
 name = "maprisma-mail-bar"
-version = "0.11.10"
+version = "0.11.11"
 edition = "2024"
 license = "MIT"
 description = "Maprisma Mail's bar icon: the COSMIC panel applet and the SNI tray for KDE Plasma and Hyprland"
