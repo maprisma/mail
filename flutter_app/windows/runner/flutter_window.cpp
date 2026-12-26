@@ -1,5 +1,6 @@
 #include "flutter_window.h"
 
+#include <flutter/method_result_functions.h>
 #include <windows.h>
 
 #include <optional>
@@ -9,6 +10,8 @@
 #include "flutter/generated_plugin_registrant.h"
 
 namespace {
+
+constexpr UINT_PTR kQuitTimeoutTimerId = 0x5102;
 
 void SetTitlebarDarkMode(HWND hwnd, bool dark) {
   if (!hwnd) return;
@@ -93,7 +96,31 @@ bool FlutterWindow::OnCreate() {
                            Utf8ToWide(std::get<std::string>(*args)).c_str());
           }
           result->Success();
+        } else if (method == "ready") {
+          ready_ = true;
+          if (pending_quit_) {
+            pending_quit_ = false;
+            PerformQuit();
+          }
+          result->Success();
+        } else if (method == "busy") {
+          if (args && std::holds_alternative<bool>(*args)) {
+            busy_ = std::get<bool>(*args);
+          }
+          result->Success();
+        } else if (method == "guard") {
+          if (args && std::holds_alternative<bool>(*args)) {
+            guard_ = std::get<bool>(*args);
+          }
+          result->Success();
+        } else if (method == "quit") {
+          PerformQuit();
+          result->Success();
+        } else if (method == "quit-now") {
+          CompletePendingQuit();
+          result->Success();
         } else if (method == "close") {
+          close_approved_ = true;
           if (hwnd) PostMessage(hwnd, WM_CLOSE, 0, 0);
           result->Success();
         } else if (method == "hide") {
@@ -104,8 +131,32 @@ bool FlutterWindow::OnCreate() {
         }
       });
 
+  tray_host_.Initialize(
+      flutter_controller_->engine()->messenger(), GetHandle(),
+      WindowsTrayConfig{L"mail", L"Maprisma Mail", L"Maprisma Mail", true},
+      [this]() { PerformQuit(); });
+  tray_host_.SetOpenArgsHandler([this](const std::vector<std::string>& args) {
+    if (!window_channel_ || args.empty()) return;
+    if (args.size() == 1 && args[0] == "--quit") {
+      PerformQuit();
+      return;
+    }
+    if (args.size() == 1 && args[0] == "--check") {
+      window_channel_->InvokeMethod("check", nullptr);
+      return;
+    }
+    flutter::EncodableList list;
+    for (const auto& a : args) {
+      list.emplace_back(a);
+    }
+    window_channel_->InvokeMethod(
+        "open", std::make_unique<flutter::EncodableValue>(std::move(list)));
+  });
+
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    this->Show();
+    if (!tray_host_.ShouldStartHidden()) {
+      this->Show();
+    }
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -116,7 +167,47 @@ bool FlutterWindow::OnCreate() {
   return true;
 }
 
+void FlutterWindow::PerformQuit() {
+  HWND hwnd = GetHandle();
+  if (!ready_) {
+    pending_quit_ = true;
+    tray_host_.ClearForceQuit();
+    return;
+  }
+  if (busy_ || guard_) {
+    tray_host_.ClearForceQuit();
+    tray_host_.ShowWindowFromTray();
+    return;
+  }
+  tray_host_.ClearForceQuit();
+  if (window_channel_) {
+    if (hwnd) ::SetTimer(hwnd, kQuitTimeoutTimerId, 30000, nullptr);
+    window_channel_->InvokeMethod(
+        "quit-request", nullptr,
+        std::make_unique<
+            flutter::MethodResultFunctions<flutter::EncodableValue>>(
+            nullptr, nullptr, [this]() { CompletePendingQuit(); }));
+  } else {
+    CompletePendingQuit();
+  }
+}
+
+void FlutterWindow::CompletePendingQuit() {
+  HWND hwnd = GetHandle();
+  if (hwnd) ::KillTimer(hwnd, kQuitTimeoutTimerId);
+  if (busy_ || guard_) {
+    tray_host_.ClearForceQuit();
+    tray_host_.ShowWindowFromTray();
+    return;
+  }
+  tray_host_.ForceQuit();
+  quit_now_ = true;
+  if (hwnd) ::PostMessageW(hwnd, WM_CLOSE, 0, 0);
+}
+
 void FlutterWindow::OnDestroy() {
+  if (HWND hwnd = GetHandle()) ::KillTimer(hwnd, kQuitTimeoutTimerId);
+  tray_host_.Shutdown();
   if (window_channel_) {
     window_channel_->SetMethodCallHandler(nullptr);
     window_channel_.reset();
@@ -142,7 +233,47 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     }
   }
 
+  if (message == WM_CLOSE && quit_now_) {
+    quit_now_ = false;
+    if (busy_ || guard_) {
+      tray_host_.ClearForceQuit();
+      tray_host_.ShowWindowFromTray();
+      return 0;
+    }
+  } else if (message == WM_CLOSE) {
+    const bool approved = close_approved_;
+    close_approved_ = false;
+    if (!approved && guard_ && window_channel_) {
+      window_channel_->InvokeMethod("close-request", nullptr);
+      return 0;
+    }
+    if (tray_host_.ShouldHideOnClose()) {
+      tray_host_.HideWindowToTray();
+      return 0;
+    }
+    if (busy_) {
+      ::ShowWindow(hwnd, SW_HIDE);
+      return 0;
+    }
+    if (window_channel_) {
+      if (ready_) ::ShowWindow(hwnd, SW_HIDE);
+      PerformQuit();
+      return 0;
+    }
+  } else {
+    if (auto tray_res =
+            tray_host_.HandleMessage(hwnd, message, wparam, lparam)) {
+      return *tray_res;
+    }
+  }
+
   switch (message) {
+    case WM_TIMER:
+      if (wparam == kQuitTimeoutTimerId) {
+        CompletePendingQuit();
+        return 0;
+      }
+      break;
     case WM_FONTCHANGE:
       if (flutter_controller_ && flutter_controller_->engine()) {
         flutter_controller_->engine()->ReloadSystemFonts();

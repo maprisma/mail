@@ -61,16 +61,32 @@ void main() {
       return null;
     });
     addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('maprisma-mail/window'), null));
+    if (Platform.isWindows) {
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('maprisma/tray'), (call) async {
+        if (call.method == 'getState' || call.method == 'setTrayEnabled' || call.method == 'setAutostartEnabled') {
+          return {'trayEnabled': false, 'autostartEnabled': false, 'supported': true};
+        }
+        return null;
+      });
+      addTearDown(() => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(const MethodChannel('maprisma/tray'), null));
+    }
     final w = await openWindow(tester);
     expect(keep, [true], reason: 'told once, on by default');
     await tester.tap(find.byKey(const ValueKey('nav-settings')));
     await settle(tester);
-    await Scrollable.ensureVisible(tester.element(find.byKey(const ValueKey('settings-keep-running'))), alignment: .5);
-    await tester.pumpAndSettle();
-    await tester.tap(find.descendant(of: find.byKey(const ValueKey('settings-keep-running')), matching: find.byType(Switch)));
-    await settle(tester);
-    expect(keep, [true, false]);
-    expect(w.services.settings.read()['keep_running'], isFalse);
+    if (!Platform.isWindows) {
+      await Scrollable.ensureVisible(tester.element(find.byKey(const ValueKey('settings-keep-running'))), alignment: .5);
+      await tester.pumpAndSettle();
+      await tester.tap(find.descendant(of: find.byKey(const ValueKey('settings-keep-running')), matching: find.byType(Switch)));
+      await settle(tester);
+      expect(keep, [true, false]);
+      expect(w.services.settings.read()['keep_running'], isFalse);
+    } else {
+      await Scrollable.ensureVisible(tester.element(find.byKey(const ValueKey('settings-windows-tray-permanent'))), alignment: .5);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('settings-windows-tray-permanent')), findsOneWidget);
+      expect(find.byKey(const ValueKey('settings-windows-tray-autostart')), findsOneWidget);
+    }
   });
 
   testWidgets('Ctrl+Q asks the runner to quit; not while a message is being written', (tester) async {

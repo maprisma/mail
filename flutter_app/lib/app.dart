@@ -8,6 +8,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:maprisma_core_kit/process.dart' as kit show ProcessRunner;
 import 'package:maprisma_mail_core/maprisma_mail_core.dart';
 import 'package:maprisma_ui/screenshot.dart';
+import 'package:maprisma_ui/settings.dart' show TrayStrings, WindowsTrayClient;
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart';
 import 'package:maprisma_ui/window_style.dart' show withWindowAlpha;
@@ -144,6 +145,15 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     configureLanguage(settings['language'] as String?);
+    if (Platform.isWindows) {
+      final ts = TrayStrings(currentLanguage);
+      unawaited(
+        WindowsTrayClient.defaultClient.setLabels(
+          open: '${ts.tr('Open')} – Maprisma Mail',
+          quit: ts.tr('Quit'),
+        ),
+      );
+    }
     _updates = UpdaterStarter(
       given: widget.updater,
       create: () => Updater(

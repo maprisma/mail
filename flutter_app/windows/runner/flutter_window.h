@@ -9,6 +9,7 @@
 #include <memory>
 
 #include "win32_window.h"
+#include "windows_tray.h"
 
 // A window that does nothing but host a Flutter view.
 class FlutterWindow : public Win32Window {
@@ -25,6 +26,9 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  void PerformQuit();
+  void CompletePendingQuit();
+
   // The project to run.
   flutter::DartProject project_;
 
@@ -34,6 +38,14 @@ class FlutterWindow : public Win32Window {
   // Channel for Maprisma window/titlebar controls.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>>
       window_channel_;
+
+  WindowsTrayHost tray_host_;
+  bool ready_ = false;
+  bool pending_quit_ = false;
+  bool busy_ = false;
+  bool guard_ = false;
+  bool close_approved_ = false;
+  bool quit_now_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_
