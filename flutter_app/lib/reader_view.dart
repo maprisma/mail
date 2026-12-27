@@ -31,6 +31,7 @@ class ReaderView extends StatelessWidget {
     this.onUnsubscribe,
     this.onEditDraft,
     this.onDeleteDraft,
+    this.onDeletePermanently,
     this.aiPanel,
     this.askSheet,
     this.attachmentApps = const {},
@@ -55,6 +56,9 @@ class ReaderView extends StatelessWidget {
 
   /// Deletes the open saved draft from the server.
   final VoidCallback? onDeleteDraft;
+
+  /// Permanently deletes the open message from Trash after confirmation.
+  final VoidCallback? onDeletePermanently;
 
   /// The summary card, shown above the message.
   final Widget? aiPanel;
@@ -248,7 +252,7 @@ class ReaderView extends StatelessWidget {
           ),
         ),
         Divider(height: 1, color: scheme.outlineVariant),
-        _Actions(mail: mail, summary: s, onReply: onReply, onEditDraft: onEditDraft, onDeleteDraft: onDeleteDraft, onSummarize: onSummarize, onAsk: onAsk),
+        _Actions(mail: mail, summary: s, onReply: onReply, onEditDraft: onEditDraft, onDeleteDraft: onDeleteDraft, onDeletePermanently: onDeletePermanently, onSummarize: onSummarize, onAsk: onAsk),
         ?askSheet,
       ],
     );
@@ -374,12 +378,13 @@ class _Notice extends StatelessWidget {
 }
 
 class _Actions extends StatelessWidget {
-  const _Actions({required this.mail, required this.summary, required this.onReply, this.onEditDraft, this.onDeleteDraft, this.onSummarize, this.onAsk});
+  const _Actions({required this.mail, required this.summary, required this.onReply, this.onEditDraft, this.onDeleteDraft, this.onDeletePermanently, this.onSummarize, this.onAsk});
   final MailController mail;
   final Summary? summary;
   final void Function(DraftKind kind) onReply;
   final VoidCallback? onEditDraft;
   final VoidCallback? onDeleteDraft;
+  final VoidCallback? onDeletePermanently;
   final VoidCallback? onSummarize;
   final VoidCallback? onAsk;
   @override
@@ -387,7 +392,7 @@ class _Actions extends StatelessWidget {
     Widget icon(String key, IconData icon, String tip, VoidCallback? onTap) =>
         IconButton(key: ValueKey(key), tooltip: tip, onPressed: onTap, icon: Icon(icon, size: 20));
     final s = summary;
-    final isDraft = s?.isDraft == true || mail.mailbox == 'drafts';
+    final isDraft = mail.mailbox == 'drafts' || (mail.mailbox != 'trash' && s?.isDraft == true);
     return LayoutBuilder(
       builder: (context, box) {
         // Narrow panes: the answers as icons too, so the row stays one row.
@@ -449,6 +454,8 @@ class _Actions extends StatelessWidget {
                 const SizedBox(width: AppSpace.sm),
                 if (mail.canDo(MailOperation.archive)) icon('archive', Icons.archive_outlined, '${tr('Archive')} (e)', () => mail.act(MailOperation.archive)),
                 if (mail.canDo(MailOperation.trash)) icon('trash', Icons.delete_outline, '${tr('Move to the trash')} (d)', () => mail.act(MailOperation.trash)),
+                if (mail.canDeletePermanently && onDeletePermanently != null)
+                  icon('reader-delete-forever', Icons.delete_forever_outlined, '${tr('Delete permanently')} (d)', onDeletePermanently),
                 if (mail.canDo(MailOperation.spam)) icon('spam', Icons.report_outlined, tr('Report spam'), () => mail.act(MailOperation.spam)),
                 if (mail.canMarkNotSpam) icon('not-spam', Icons.verified_user_outlined, tr('Not spam'), () => mail.markNotSpam()),
                 if (mail.canDo(MailOperation.star))

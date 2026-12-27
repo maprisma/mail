@@ -760,5 +760,12 @@
   "No grouping": "Bez grupowania",
   "Group by sender": "Grupuj według nadawcy",
   "Group by subject": "Grupuj według tematu",
-  "(unknown sender)": "(nieznany nadawca)"
+  "(unknown sender)": "(nieznany nadawca)",
+  "Delete permanently": "Usuń trwale",
+  "Delete permanently?": "Usunąć trwale?",
+  "This message will be permanently deleted and cannot be recovered.": "Ta wiadomość zostanie trwale usunięta i nie będzie można jej odzyskać.",
+  "{0} messages will be permanently deleted and cannot be recovered.": "{0} wiadomości zostanie trwale usuniętych i nie będzie można ich odzyskać.",
+  "Deleted permanently": "Usunięto trwale",
+  "{0} messages deleted permanently": "{0} wiadomości usunięto trwale",
+  "Quit": "Zakończ"
 }

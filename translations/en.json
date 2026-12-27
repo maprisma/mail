@@ -514,5 +514,12 @@
   "No grouping": "No grouping",
   "Group by sender": "Group by sender",
   "Group by subject": "Group by subject",
-  "(unknown sender)": "(unknown sender)"
+  "(unknown sender)": "(unknown sender)",
+  "Delete permanently": "Delete permanently",
+  "Delete permanently?": "Delete permanently?",
+  "This message will be permanently deleted and cannot be recovered.": "This message will be permanently deleted and cannot be recovered.",
+  "{0} messages will be permanently deleted and cannot be recovered.": "{0} messages will be permanently deleted and cannot be recovered.",
+  "Deleted permanently": "Deleted permanently",
+  "{0} messages deleted permanently": "{0} messages deleted permanently",
+  "Quit": "Quit"
 }

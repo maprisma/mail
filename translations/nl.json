@@ -760,5 +760,12 @@
   "No grouping": "Niet groeperen",
   "Group by sender": "Groeperen op afzender",
   "Group by subject": "Groeperen op onderwerp",
-  "(unknown sender)": "(onbekende afzender)"
+  "(unknown sender)": "(onbekende afzender)",
+  "Delete permanently": "Definitief verwijderen",
+  "Delete permanently?": "Definitief verwijderen?",
+  "This message will be permanently deleted and cannot be recovered.": "Dit bericht wordt definitief verwijderd en kan niet worden hersteld.",
+  "{0} messages will be permanently deleted and cannot be recovered.": "{0} berichten worden definitief verwijderd en kunnen niet worden hersteld.",
+  "Deleted permanently": "Definitief verwijderd",
+  "{0} messages deleted permanently": "{0} berichten definitief verwijderd",
+  "Quit": "Afsluiten"
 }

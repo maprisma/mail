@@ -615,4 +615,63 @@ void main() {
       expect(c.messages.first.id, '6:INBOX');
     });
   });
+
+  group('permanent delete in Trash', () {
+    test('canDeletePermanently is true only in Trash without search for IMAP and Outlook', () async {
+      final (c, fake) = await started();
+      expect(c.activeId, 'imap:me@example.org');
+      expect(c.mailbox, 'inbox');
+      expect(c.canDeletePermanently, isFalse);
+
+      await c.selectMailbox('trash');
+      expect(c.canDeletePermanently, isTrue);
+
+      await c.search('hello');
+      expect(c.canDeletePermanently, isFalse);
+      await c.search('');
+      expect(c.canDeletePermanently, isTrue);
+
+      await c.selectAccount('jmap:robin@fastmail.example');
+      await c.selectMailbox('trash');
+      expect(c.canDeletePermanently, isFalse);
+
+      c.accounts = [
+        ...c.accounts,
+        const MailAccount(id: 'outlook:me@outlook.com', email: 'me@outlook.com', provider: 'outlook', label: 'Outlook'),
+      ];
+      fake.folders['outlook:me@outlook.com'] = {'inbox': [], 'trash': []};
+      await c.selectAccount('outlook:me@outlook.com');
+      await c.selectMailbox('trash');
+      expect(c.canDeletePermanently, isTrue);
+    });
+
+    test('deletePermanently expunges IMAP Trash messages and reverts on failure', () async {
+      final (c, fake) = await started();
+      fake.folders['imap:me@example.org']!['trash'] = [
+        FakeMessage(id: '10:Trash', subject: 'Trashed A', fromName: 'Ada', fromEmail: 'ada@example.org', body: 'a'),
+        FakeMessage(id: '11:Trash', subject: 'Trashed B', fromName: 'Ada', fromEmail: 'ada@example.org', body: 'b'),
+      ];
+      fake.folders['imap:me@example.org']!['inbox']!.add(
+        FakeMessage(id: '10:INBOX', subject: 'Inbox UID 10', fromName: 'Ada', fromEmail: 'ada@example.org', body: 'keep'),
+      );
+      await c.selectMailbox('trash');
+      expect(c.messages.map((m) => m.id), ['10:Trash', '11:Trash']);
+
+      fake.failing['imap.deleteDraft'] = 'imap_command_failed';
+      expect(await c.deletePermanently(ids: ['10:Trash']), isFalse);
+      expect(c.messages.map((m) => m.id), ['10:Trash', '11:Trash']);
+      expect(c.notice!.code, 'action_failed');
+
+      fake.failing.remove('imap.deleteDraft');
+      expect(await c.deletePermanently(ids: ['10:INBOX']), isFalse);
+      expect(c.notice!.code, 'action_unavailable');
+      expect(fake.folders['imap:me@example.org']!['inbox']!.any((m) => m.id == '10:INBOX'), isTrue);
+
+      expect(await c.deletePermanently(ids: ['10:Trash', '11:Trash']), isTrue);
+      expect(c.messages, isEmpty);
+      expect(fake.folders['imap:me@example.org']!['trash'], isEmpty);
+      expect(fake.folders['imap:me@example.org']!['inbox']!.any((m) => m.id == '10:INBOX'), isTrue);
+      expect(c.notice!.code, 'done_delete_permanently');
+    });
+  });
 }

@@ -20,7 +20,7 @@ class MailDrag {
 /// the cursor's row on the selection colour, checked rows with a tick. Loading, empty and error
 /// states say what is going on (never a blank area).
 class MessageList extends StatefulWidget {
-  const MessageList({super.key, required this.mail, required this.onOpen, required this.onRetry, this.onMenu, this.onMove, this.onGrouping});
+  const MessageList({super.key, required this.mail, required this.onOpen, required this.onRetry, this.onMenu, this.onMove, this.onDeletePermanently, this.onGrouping});
   final MailController mail;
   final ValueChanged<int> onOpen;
   final VoidCallback onRetry;
@@ -31,6 +31,9 @@ class MessageList extends StatefulWidget {
 
   /// The bulk bar's Move: the folder picker for [ids].
   final void Function(List<String> ids)? onMove;
+
+  /// Permanent delete from Trash (row hover button or bulk bar): asks confirmation and deletes [ids].
+  final void Function(List<String> ids)? onDeletePermanently;
 
   /// Changes the list grouping mode (none, sender, subject).
   final ValueChanged<MessageGrouping>? onGrouping;
@@ -92,6 +95,15 @@ class MessageListState extends State<MessageList> {
     mail.act(run, ids: ids);
   }
 
+  void _rowDeletePermanently(int i) {
+    final mail = widget.mail;
+    if (!mail.canDeletePermanently || widget.onDeletePermanently == null) return;
+    final id = mail.messages[i].id;
+    final ids = mail.rowTargets(id);
+    if (!ids.contains(mail.reader?.id)) mail.setCursor(i);
+    widget.onDeletePermanently!(ids);
+  }
+
   /// Keeps the cursor's row in view (j/k).
   void _follow() {
     final cursor = widget.mail.cursor;
@@ -121,10 +133,20 @@ class MessageListState extends State<MessageList> {
           Expanded(child: Text(title, key: const ValueKey('list-title'), style: text.titleMedium, maxLines: 1, overflow: TextOverflow.ellipsis)),
           if (mail.loading)
             const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-          else if (mail.checked.isNotEmpty)
-            Text(trf('{0} selected', [mail.checked.length]), style: text.bodySmall?.copyWith(color: scheme.primary))
           else if (mail.messages.isNotEmpty)
             Text('${mail.messages.length}${mail.nextPageToken.isNotEmpty ? '+' : ''}', style: text.bodySmall?.copyWith(color: scheme.onSurfaceVariant, fontFeatures: const [FontFeature.tabularFigures()])),
+          if (mail.messages.isNotEmpty) ...[
+            const SizedBox(width: AppSpace.xs),
+            IconButton(
+              key: const ValueKey('list-select-all'),
+              tooltip: '${tr('Select every message loaded, or none')} (Ctrl+A)',
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 28, height: 28),
+              iconSize: 18,
+              onPressed: mail.checkAll,
+              icon: Icon(Icons.select_all, size: 18, color: scheme.onSurfaceVariant),
+            ),
+          ],
           if (widget.onGrouping != null) ...[
             const SizedBox(width: AppSpace.xs),
             PopupMenuButton<MessageGrouping>(
@@ -254,6 +276,7 @@ class MessageListState extends State<MessageList> {
       sent: mail.mailbox == 'sent' || mail.mailbox == 'drafts',
       canArchive: mail.canDo(MailOperation.archive),
       canTrash: mail.canDo(MailOperation.trash),
+      canDeletePermanently: mail.canDeletePermanently,
       canStar: mail.canDo(MailOperation.star),
       onTap: () => widget.onOpen(i),
       onCheck: () => mail.toggleCheck(m.id),
@@ -261,6 +284,7 @@ class MessageListState extends State<MessageList> {
       onStar: () => _rowAct(i, MailOperation.star),
       onArchive: () => _rowAct(i, MailOperation.archive),
       onTrash: () => _rowAct(i, MailOperation.trash),
+      onDeletePermanently: () => _rowDeletePermanently(i),
       onMenu: widget.onMenu == null ? null : (at) => widget.onMenu!(m.id, at),
       drag: MailDrag(mail.rowTargets(m.id), mail.view),
     );
@@ -332,6 +356,8 @@ class MessageListState extends State<MessageList> {
           Expanded(child: Text(trf('{0} selected', [mail.checked.length]), key: const ValueKey('bulk-count'), maxLines: 1, overflow: TextOverflow.ellipsis, style: text.titleSmall?.copyWith(color: scheme.primary))),
           if (mail.canDo(MailOperation.archive)) button('archive', Icons.archive_outlined, '${tr('Archive')} (e)', () => mail.act(MailOperation.archive, ids: ids)),
           if (mail.canDo(MailOperation.trash)) button('trash', Icons.delete_outline, '${tr('Move to the trash')} (d)', () => mail.act(MailOperation.trash, ids: ids)),
+          if (mail.canDeletePermanently && widget.onDeletePermanently != null)
+            button('delete-forever', Icons.delete_forever_outlined, '${tr('Delete permanently')} (d)', () => widget.onDeletePermanently!(ids)),
           if (mail.canMove && widget.onMove != null) button('move', Icons.drive_file_move_outlined, '${tr('Move to…')} (v)', () => widget.onMove!(ids)),
           button('read', read == MailOperation.read ? Icons.mark_email_read_outlined : Icons.mark_email_unread_outlined,
               read == MailOperation.read ? '${tr('Mark as read')} (Shift+I)' : '${tr('Mark as unread')} (Shift+U)', () => mail.act(read, ids: ids)),
@@ -367,9 +393,11 @@ class MessageRow extends StatefulWidget {
     this.onRange,
     this.onArchive,
     this.onTrash,
+    this.onDeletePermanently,
     this.onMenu,
     this.canArchive = true,
     this.canTrash = true,
+    this.canDeletePermanently = false,
     this.canStar = true,
     this.sent = false,
     this.drag,
@@ -380,9 +408,9 @@ class MessageRow extends StatefulWidget {
 
   /// What a drag of this row carries onto the sidebar; null: the row is not dragged.
   final MailDrag? drag;
-  final bool cursor, open, checked, checking, sent, canArchive, canTrash, canStar;
+  final bool cursor, open, checked, checking, sent, canArchive, canTrash, canDeletePermanently, canStar;
   final VoidCallback onTap, onCheck, onStar;
-  final VoidCallback? onRange, onArchive, onTrash;
+  final VoidCallback? onRange, onArchive, onTrash, onDeletePermanently;
   final ValueChanged<Offset>? onMenu;
 
   @override
@@ -485,6 +513,8 @@ class _MessageRowState extends State<MessageRow> {
                             _control(_RowButton(key: const ValueKey('row-archive'), icon: Icons.archive_outlined, tip: '${tr('Archive')} · e', onTap: widget.onArchive!)),
                           if (hot && !widget.checking && widget.canTrash && widget.onTrash != null)
                             _control(_RowButton(key: const ValueKey('row-trash'), icon: Icons.delete_outline, tip: '${tr('Move to the trash')} · d', onTap: widget.onTrash!)),
+                          if (hot && !widget.checking && widget.canDeletePermanently && widget.onDeletePermanently != null)
+                            _control(_RowButton(key: const ValueKey('row-delete-forever'), icon: Icons.delete_forever_outlined, tip: '${tr('Delete permanently')} · d', color: scheme.error, onTap: widget.onDeletePermanently!)),
                           if (widget.canStar && (hot || summary.starred || !widget.checking))
                             _control(_RowButton(
                               key: const ValueKey('row-star'),

@@ -524,7 +524,7 @@ final class FakeMailBackend implements RpcCaller {
         }
         return {'accountId': id, 'operation': op, 'dryRun': false, 'executed': true, 'requestedIds': ids, 'targetIds': ids, 'succeededIds': ids, 'failedIds': []};
       case 'imap.folders':
-        return {'folders': [{'id': 'INBOX'}, {'id': 'Projects'}, {'id': 'Receipts'}], 'special': {}, 'capabilities': [], 'labels': []};
+        return {'folders': [{'id': 'INBOX'}, {'id': 'Projects'}, {'id': 'Receipts'}], 'special': {}, 'capabilities': ['IMAP4rev1', 'UIDPLUS'], 'labels': []};
       case 'imap.modify':
         final id = asText(params['accountId']);
         final rawDest = asText((params['addLabelIds'] as List).first);
@@ -657,6 +657,18 @@ final class FakeMailBackend implements RpcCaller {
         if (method == 'imap.saveDraft') return {'saved': true, 'warning': ''};
         return {'id': newId, 'draftId': newId};
       case 'imap.deleteDraft':
+        final accountId = asText(params['accountId']);
+        final id = asText(params['id']);
+        final acctFolders = folders[accountId];
+        final encodedFolder = id.contains(':') ? id.split(':').last.toLowerCase() : '';
+        final target = acctFolders?[encodedFolder];
+        if (target != null && target.any((m) => m.id == id)) {
+          target.removeWhere((m) => m.id == id);
+        } else {
+          acctFolders?['drafts']?.removeWhere((m) => m.id == id);
+          acctFolders?['trash']?.removeWhere((m) => m.id == id);
+        }
+        return {};
       case 'gmail.deleteDraft':
         final accountId = asText(params['accountId']);
         final id = asText(params['id']);

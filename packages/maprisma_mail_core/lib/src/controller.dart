@@ -153,9 +153,10 @@ final class MailController extends Notifier {
 
   /// Actions whose wait is over and whose call runs: their rows stay hidden until it answers.
   final _executing = <_PendingAction, Future<bool>>{};
+  final _inFlightDeletes = <Future<bool>>{};
 
   /// Actions waiting for the server or on their way to it.
-  bool get hasPending => _pending.isNotEmpty || _executing.isNotEmpty;
+  bool get hasPending => _pending.isNotEmpty || _executing.isNotEmpty || _inFlightDeletes.isNotEmpty;
 
   /// Undo can still cancel something (the snackbar's button goes when this turns false).
   bool get canUndo => _pending.isNotEmpty;
@@ -696,6 +697,21 @@ final class MailController extends Notifier {
   bool get canMarkNotSpam {
     final p = account?.provider ?? '';
     return mailbox == 'spam' && (p == 'imap' || p == 'outlook' || p == 'gmail');
+  }
+
+  final Map<String, bool> _uidExpungeSupported = {};
+
+  /// Whether messages in the current mailbox can be permanently deleted from the server.
+  /// Only Trash (outside search, since omamail searches across non-Trash folders) supports
+  /// permanent deletion, and omamail 0.11.0 only exposes UID expunge for IMAP and Outlook.
+  bool get canDeletePermanently {
+    final a = account;
+    if (a == null) return false;
+    final p = a.provider;
+    return mailbox == 'trash' &&
+        query.isEmpty &&
+        (p == 'imap' || p == 'outlook') &&
+        _uidExpungeSupported[a.id] != false;
   }
 
   /// Cached spam/phishing verdict for [messageId] in [accountId] (default: active account).
@@ -1425,7 +1441,13 @@ final class MailController extends Notifier {
   }
 
   // --- Undo (z, the snackbar) -----------------------------------------------------------------
-  Set<String> _pendingIds(String accountId) => {for (final p in [..._pending, ..._executing.keys]) if (p.accountId == accountId) ...p.ids};
+  final Map<String, Set<String>> _deletingIds = {};
+
+  Set<String> _pendingIds(String accountId) => {
+        for (final p in [..._pending, ..._executing.keys])
+          if (p.accountId == accountId) ...p.ids,
+        ...?_deletingIds[accountId],
+      };
 
   void _defer(_PendingAction p) {
     _pending.add(p);
@@ -1511,7 +1533,7 @@ final class MailController extends Notifier {
   Future<void> flushPending() => _flushing ??= () async {
         try {
           final all = List.of(_pending);
-          await Future.wait([for (final p in all) _runPending(p), ..._executing.values]);
+          await Future.wait([for (final p in all) _runPending(p), ..._executing.values, ..._inFlightDeletes]);
         } finally {
           _flushing = null;
         }
@@ -1953,6 +1975,149 @@ final class MailController extends Notifier {
     tell('draft_deleted');
     notify();
     if (mailbox == 'drafts') unawaited(load(quiet: true));
+  }
+
+  /// Permanently deletes (expunges) [ids] (default: [targets]) from Trash on the server.
+  /// Unlike [act], permanent deletion does not defer for Undo — callers confirm first.
+  Future<bool> deletePermanently({List<String>? ids}) {
+    final a = account;
+    final rawIds = ids ?? targets();
+    if (a == null || rawIds.isEmpty) return Future.value(false);
+    if (!canDeletePermanently) {
+      tell('action_unavailable', ['delete_permanently']);
+      return Future.value(false);
+    }
+    final listedIds = {for (final m in messages) m.id};
+    final targetIds = <String>[];
+    final seen = <String>{};
+    for (final id in rawIds) {
+      if (!listedIds.contains(id)) {
+        tell('action_unavailable', ['delete_permanently']);
+        return Future.value(false);
+      }
+      if (seen.add(id)) targetIds.add(id);
+    }
+    final view = _view;
+
+    Future<bool> run() async {
+      try {
+        final folders = await api.imapFolders(a.id);
+        final caps = {for (final c in asList(folders['capabilities'])) asText(c).toUpperCase()};
+        final supported = caps.contains('UIDPLUS') || caps.contains('IMAP4REV2');
+        _uidExpungeSupported[a.id] = supported;
+        if (!supported) {
+          notify();
+          tell('action_unavailable', ['delete_permanently']);
+          return false;
+        }
+      } on RpcError catch (e) {
+        tell('action_failed', [e.message], true);
+        return false;
+      }
+      if (view != _view || !canDeletePermanently) {
+        tell('action_unavailable', ['delete_permanently']);
+        return false;
+      }
+      final currentListed = {for (final m in messages) m.id};
+      if (targetIds.any((id) => !currentListed.contains(id))) {
+        tell('action_unavailable', ['delete_permanently']);
+        return false;
+      }
+
+      final before = List<Summary>.of(messages);
+      final beforeCursor = cursor;
+      final readerWasOpen = reader != null && targetIds.contains(reader!.id);
+      final openBefore = readerWasOpen ? reader!.id : null;
+      final firstIndex = messages.indexWhere((m) => targetIds.contains(m.id));
+      messages = [for (final m in messages) if (!targetIds.contains(m.id)) m];
+      checked.removeAll(targetIds);
+      cursor = messages.isEmpty ? 0 : (firstIndex < 0 ? cursor : firstIndex).clamp(0, messages.length - 1);
+      if (readerWasOpen) {
+        if (messages.isEmpty) {
+          closeReader();
+        } else {
+          unawaited(open(messages[cursor].id));
+        }
+      }
+      final nextReaderId = reader?.id;
+      final pendingSet = _deletingIds.putIfAbsent(a.id, () => <String>{})..addAll(targetIds);
+      notify();
+
+      final failed = <String>[];
+      String? lastError;
+      var hadTimeout = false;
+      try {
+        for (final id in targetIds) {
+          try {
+            await api.imapDeleteMessage(a.id, id);
+          } on RpcError catch (e) {
+            failed.add(id);
+            lastError = e.message;
+            if (e.code == RpcError.timeout) hadTimeout = true;
+          }
+        }
+      } finally {
+        pendingSet.removeAll(targetIds);
+        if (pendingSet.isEmpty) _deletingIds.remove(a.id);
+      }
+      final anySucceeded = failed.length < targetIds.length;
+      if (failed.isNotEmpty) {
+        if (view == _view) {
+          _mergeBack(before, beforeCursor, failed);
+          if (openBefore != null && failed.contains(openBefore) && reader?.id == nextReaderId) {
+            unawaited(open(openBefore));
+          }
+        } else if (mailbox == 'trash' && activeId == a.id) {
+          unawaited(load(quiet: true));
+        }
+        if (failed.length == targetIds.length && lastError != null) {
+          tell('action_failed', [lastError], true);
+        } else {
+          tell('action_partly_failed', [failed.length]);
+        }
+        if (view == _view && (hadTimeout || (anySucceeded && nextPageToken.isNotEmpty))) {
+          unawaited(load(quiet: true));
+        }
+        return false;
+      }
+      tell('done_delete_permanently', [targetIds.length]);
+      unawaited(api.mailCheck(a.id).catchError((_) {}));
+      if (view == _view && nextPageToken.isNotEmpty) {
+        unawaited(load(quiet: true));
+      }
+      return true;
+    }
+
+    final future = run();
+    _inFlightDeletes.add(future);
+    return future.whenComplete(() => _inFlightDeletes.remove(future));
+  }
+
+  /// Inserts failed [ids] from [before] back into the current [messages] list without dropping
+  /// rows appended meanwhile (e.g., via [loadMore]).
+  void _mergeBack(List<Summary> before, int beforeCursor, List<String> ids) {
+    final keepId = (cursor >= 0 && cursor < messages.length) ? messages[cursor].id : null;
+    final out = List<Summary>.of(messages);
+    final listed = {for (final m in out) m.id};
+    final wanted = ids.toSet();
+    for (var i = 0; i < before.length; i++) {
+      final m = before[i];
+      if (!wanted.contains(m.id) || listed.contains(m.id)) continue;
+      var at = 0;
+      for (var j = i - 1; j >= 0; j--) {
+        final k = out.indexWhere((x) => x.id == before[j].id);
+        if (k >= 0) {
+          at = k + 1;
+          break;
+        }
+      }
+      out.insert(at, m);
+      listed.add(m.id);
+    }
+    messages = out;
+    final kept = keepId == null ? -1 : messages.indexWhere((m) => m.id == keepId);
+    cursor = kept >= 0 ? kept : beforeCursor.clamp(0, messages.isEmpty ? 0 : messages.length - 1);
+    notify();
   }
 
   /// Answers of `outbox.enqueue` that mean nothing was queued (validation before the queue).

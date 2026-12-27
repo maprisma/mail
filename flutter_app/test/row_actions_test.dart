@@ -291,4 +291,77 @@ void main() {
     expect(w.fake.folders['imap:me@example.org']!['archive'], hasLength(1));
     expect(find.byKey(const ValueKey('undo-action')), findsNothing);
   });
+
+  testWidgets('list header select-all button checks every loaded message', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    expect(mail.checked, isEmpty);
+    await tester.tap(find.byKey(const ValueKey('list-select-all')));
+    await settle(tester);
+    expect(mail.checked, hasLength(mail.messages.length));
+    expect(find.byKey(const ValueKey('bulk-bar')), findsOneWidget);
+  });
+
+  testWidgets('Trash: permanent delete via hover, bulk select-all, context menu, and reader with confirmation', (tester) async {
+    final w = await openWindow(tester);
+    final mail = w.mail;
+    final ids = [for (final m in mail.messages) m.id];
+    await tester.runAsync(() => mail.act(MailOperation.trash, ids: ids.take(4).toList()));
+    await settle(tester);
+
+    await tester.tap(find.byKey(const ValueKey('mailbox-trash')));
+    await settle(tester);
+    expect(mail.messages, hasLength(4));
+
+    // Hover a row in Trash: shows row-delete-forever instead of row-trash; cancel leaves it intact.
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(row(ids[0])));
+    addTearDown(mouse.removePointer);
+    await tester.pump();
+    expect(find.descendant(of: row(ids[0]), matching: find.byKey(const ValueKey('row-trash'))), findsNothing);
+    final rowDelete = find.descendant(of: row(ids[0]), matching: find.byKey(const ValueKey('row-delete-forever')));
+    expect(rowDelete, findsOneWidget);
+    await tester.tap(rowDelete);
+    await settle(tester);
+    expect(find.byKey(const ValueKey('delete-permanently-dialog')), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await settle(tester);
+    expect(mail.messages, hasLength(4));
+
+    // Confirm single permanent delete from hover button.
+    await tester.tap(rowDelete);
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('delete-permanently-confirm')));
+    await settle(tester);
+    expect(mail.messages.map((m) => m.id), isNot(contains(ids[0])));
+    expect(w.fake.folders['imap:me@example.org']!['trash']!.map((m) => m.id), isNot(contains(ids[0])));
+
+    // Open a message in Trash: reader toolbar shows delete-forever; confirm deletes it.
+    await tester.tap(row(ids[1]));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('reader-delete-forever')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('reader-delete-forever')));
+    await settle(tester);
+    await tester.tap(find.byKey(const ValueKey('delete-permanently-confirm')));
+    await settle(tester);
+    expect(mail.messages.map((m) => m.id), isNot(contains(ids[1])));
+
+    // Right-click menu on remaining Trash row shows menu-delete-forever.
+    await rightClick(tester, row(ids[2]));
+    expect(find.byKey(const ValueKey('menu-delete-forever')), findsOneWidget);
+    await tester.tapAt(Offset.zero);
+    await settle(tester);
+
+    // Select all remaining messages with the header button and permanently delete them all.
+    await tester.tap(find.byKey(const ValueKey('list-select-all')));
+    await settle(tester);
+    expect(mail.checked, hasLength(2));
+    await tester.tap(find.byKey(const ValueKey('bulk-delete-forever')));
+    await settle(tester);
+    expect(find.byKey(const ValueKey('delete-permanently-dialog')), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('delete-permanently-confirm')));
+    await settle(tester);
+    expect(mail.messages, isEmpty);
+    expect(w.fake.folders['imap:me@example.org']!['trash'], isEmpty);
+  });
 }
