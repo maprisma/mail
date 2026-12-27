@@ -180,6 +180,11 @@ final class MailApi {
   Future<Map<String, dynamic>> imapDeleteDraft(String accountId, String id) =>
       _map('imap.deleteDraft', {'accountId': accountId, 'id': id});
 
+  /// Permanently deletes (flags `\Deleted` and expunges) an IMAP/Outlook message [id] (`uid:folder`).
+  /// (omamail 0.11.0 exposes `imap.deleteDraft`, which runs `SELECT <folder>` + `UID STORE \Deleted` + `UID EXPUNGE <uid>`.)
+  Future<Map<String, dynamic>> imapDeleteMessage(String accountId, String id) =>
+      _map('imap.deleteDraft', {'accountId': accountId, 'id': id});
+
   /// Creates a new Gmail draft from composed MIME [raw].
   Future<Map<String, dynamic>> gmailSaveDraft(String accountId, String raw, {String threadId = ''}) =>
       _map('gmail.saveDraft', {'accountId': accountId, 'raw': raw, if (threadId.isNotEmpty) 'threadId': threadId}, const Duration(minutes: 1));

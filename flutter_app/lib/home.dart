@@ -467,6 +467,37 @@ class MailHomeState extends State<MailHome> {
     if (chosen != null && mail.view == view) await mail.moveTo(chosen, ids: targets);
   }
 
+  Future<void> confirmDeletePermanently([List<String>? ids]) async {
+    final targets = ids ?? mail.targets();
+    if (!mail.canDeletePermanently || targets.isEmpty) return;
+    final view = mail.view;
+    final scheme = Theme.of(context).colorScheme;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        key: const ValueKey('delete-permanently-dialog'),
+        title: Text(tr('Delete permanently?')),
+        content: Text(
+          targets.length == 1
+              ? tr('This message will be permanently deleted and cannot be recovered.')
+              : trf('{0} messages will be permanently deleted and cannot be recovered.', [targets.length]),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(context, false), child: Text(tr('Cancel'))),
+          FilledButton(
+            key: const ValueKey('delete-permanently-confirm'),
+            style: FilledButton.styleFrom(backgroundColor: scheme.error, foregroundColor: scheme.onError),
+            onPressed: () => Navigator.pop(context, true),
+            child: Text(tr('Delete permanently')),
+          ),
+        ],
+      ),
+    );
+    if (ok == true && mounted && mail.view == view) {
+      await mail.deletePermanently(ids: targets);
+    }
+  }
+
   final listPane = GlobalKey<MessageListState>();
 
   /// The row menu (omamail's MessageMenu): right-click on a row, the bulk bar's ⋮, the Menu key or
@@ -518,7 +549,7 @@ class MailHomeState extends State<MailHome> {
     final entries = <PopupMenuEntry<VoidCallback>>[
       if (single == null)
         PopupMenuItem<VoidCallback>(enabled: false, height: 32, child: Text(trf('{0} selected', [ids.length]), key: const ValueKey('menu-count')))
-      else if (mail.mailbox == 'drafts' || singleSummary?.isDraft == true) ...[
+      else if (mail.mailbox == 'drafts' || ((mail.mailbox != 'trash' || mail.query.isNotEmpty) && singleSummary?.isDraft == true)) ...[
         item('edit-draft', Icons.edit_outlined, tr('Edit draft'), null, () => unawaited(openThen(editDraft))),
         item('delete-draft', Icons.delete_outline, tr('Delete draft'), null, () {
           if (mail.view == view) unawaited(mail.deleteDraft(single));
@@ -533,6 +564,7 @@ class MailHomeState extends State<MailHome> {
       if (mail.canDo(MailOperation.archive)) item('archive', Icons.archive_outlined, tr('Archive'), 'e', () => unawaited(mail.act(MailOperation.archive, ids: ids))),
       if (mail.canMove) item('move', Icons.drive_file_move_outlined, tr('Move to…'), 'v', () => unawaited(moveDialog(ids))),
       if (mail.canDo(MailOperation.trash)) item('trash', Icons.delete_outline, tr('Move to the trash'), 'd', () => unawaited(mail.act(MailOperation.trash, ids: ids)), danger: true),
+      if (mail.canDeletePermanently) item('delete-forever', Icons.delete_forever_outlined, tr('Delete permanently'), 'd', () => unawaited(confirmDeletePermanently(ids)), danger: true),
       if (mail.canDo(MailOperation.spam)) item('spam', Icons.report_outlined, tr('Report spam'), null, () => unawaited(mail.act(MailOperation.spam, ids: ids)), danger: true),
       if (isReceived && (unsubInfo == null || unsubInfo.isNotEmpty))
         item('unsubscribe', Icons.unsubscribe_outlined, tr('Unsubscribe…'), null, () => unawaited(openThen(() => confirmUnsubscribe(single)))),
@@ -977,7 +1009,11 @@ class MailHomeState extends State<MailHome> {
     } else if (key == LogicalKeyboardKey.keyE) {
       unawaited(mail.act(MailOperation.archive));
     } else if (key == LogicalKeyboardKey.keyD) {
-      unawaited(mail.act(MailOperation.trash));
+      if (mail.canDeletePermanently) {
+        unawaited(confirmDeletePermanently());
+      } else {
+        unawaited(mail.act(MailOperation.trash));
+      }
     } else if (key == LogicalKeyboardKey.keyS) {
       unawaited(mail.toggleStar());
     } else if (key == LogicalKeyboardKey.keyV) {
@@ -1064,6 +1100,7 @@ class MailHomeState extends State<MailHome> {
         },
         onMenu: (id, at) => unawaited(rowMenu(id, at)),
         onMove: (ids) => unawaited(moveDialog(ids)),
+        onDeletePermanently: (ids) => unawaited(confirmDeletePermanently(ids)),
         onOpen: (i) {
           mail.setCursor(i);
           unawaited(mail.open(mail.messages[i].id));
@@ -1188,6 +1225,7 @@ class MailHomeState extends State<MailHome> {
         onReply: (k) => unawaited(reply(k)),
         onEditDraft: () => unawaited(editDraft()),
         onDeleteDraft: () => unawaited(mail.deleteDraft(r.id)),
+        onDeletePermanently: mail.canDeletePermanently ? () => unawaited(confirmDeletePermanently([r.id])) : null,
         onBack: mail.closeReader,
         onSummarize: ai == null ? null : () => unawaited(summarize()),
         onAsk: ai == null ? null : toggleAsk,

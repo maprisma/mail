@@ -75,6 +75,7 @@ String noticeText(Notice n) {
   return switch (n.code) {
     'done_archive' => count() == 1 ? tr('Archived') : trf('{0} messages archived', [count()]),
     'done_trash' => count() == 1 ? tr('Moved to the trash') : trf('{0} messages moved to the trash', [count()]),
+    'done_delete_permanently' => count() == 1 ? tr('Deleted permanently') : trf('{0} messages deleted permanently', [count()]),
     'done_spam' => count() == 1 ? tr('Marked as spam') : trf('{0} messages marked as spam', [count()]),
     'done_not_spam' => count() == 1 ? tr('Marked as not spam') : trf('{0} messages marked as not spam', [count()]),
     'auto_moved_spam' => count() == 1 ? tr('1 message moved to Spam automatically') : trf('{0} messages moved to Spam automatically', [count()]),

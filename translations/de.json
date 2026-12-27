@@ -760,5 +760,12 @@
   "No grouping": "Keine Gruppierung",
   "Group by sender": "Nach Absender gruppieren",
   "Group by subject": "Nach Betreff gruppieren",
-  "(unknown sender)": "(unbekannter Absender)"
+  "(unknown sender)": "(unbekannter Absender)",
+  "Delete permanently": "Endgültig löschen",
+  "Delete permanently?": "Endgültig löschen?",
+  "This message will be permanently deleted and cannot be recovered.": "Diese Nachricht wird endgültig gelöscht und kann nicht wiederhergestellt werden.",
+  "{0} messages will be permanently deleted and cannot be recovered.": "{0} Nachrichten werden endgültig gelöscht und können nicht wiederhergestellt werden.",
+  "Deleted permanently": "Endgültig gelöscht",
+  "{0} messages deleted permanently": "{0} Nachrichten endgültig gelöscht",
+  "Quit": "Beenden"
 }
