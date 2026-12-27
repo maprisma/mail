@@ -3177,7 +3177,7 @@ dependencies = [
 
 [[package]]
 name = "maprisma-mail-bar"
-version = "0.11.11"
+version = "0.11.12"
 dependencies = [
  "maprisma-kit-applet",
  "maprisma-kit-tray",
