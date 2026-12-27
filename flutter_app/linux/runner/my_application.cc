@@ -131,6 +131,21 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
   fl_method_call_respond(call, response, nullptr);
 }
 
+// Shows and presents an existing main window, re-mapping its FlView child when it was
+// hidden so Wayland re-attaches the Flutter surface and restores keyboard focus.
+static void show_main_window(GtkWindow* window) {
+  const gboolean was_visible = gtk_widget_get_visible(GTK_WIDGET(window));
+  gtk_widget_show(GTK_WIDGET(window));
+  gtk_window_present(window);
+  if (GtkWidget* child = gtk_bin_get_child(GTK_BIN(window))) {
+    if (!was_visible) {
+      gtk_widget_hide(child);
+      gtk_widget_show(child);
+    }
+    gtk_widget_grab_focus(child);
+  }
+}
+
 // The close button: while a message is being written Dart decides (it asks before dropping an
 // edited draft); while mail waits to be sent the window only hides (the backend sends it);
 // otherwise the app ends (after Dart sent the actions waiting for Undo), and with it the backend
@@ -138,8 +153,7 @@ static void window_call_cb(FlMethodChannel* channel, FlMethodCall* call,
 static gboolean delete_event_cb(GtkWidget* widget, GdkEvent* event, gpointer user_data) {
   MyApplication* self = MY_APPLICATION(user_data);
   if (self->guard && self->window_channel != nullptr) {
-    gtk_widget_show(widget);
-    gtk_window_present(GTK_WINDOW(widget));
+    show_main_window(GTK_WINDOW(widget));
     fl_method_channel_invoke_method(self->window_channel, "close-request", nullptr, nullptr, nullptr, nullptr);
     return TRUE;
   }
@@ -170,8 +184,7 @@ static void my_application_activate(GApplication* application) {
   GtkWindow* existing = main_window(application);
   if (existing != nullptr) {
     self->start_hidden = FALSE;
-    gtk_widget_show(GTK_WIDGET(existing));
-    gtk_window_present(existing);
+    show_main_window(existing);
     return;
   }
   GtkWindow* window =
