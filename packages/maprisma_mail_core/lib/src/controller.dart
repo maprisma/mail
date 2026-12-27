@@ -2047,20 +2047,28 @@ final class MailController extends Notifier {
       String? lastError;
       var hadTimeout = false;
       try {
-        for (final id in targetIds) {
-          try {
-            await api.imapDeleteMessage(a.id, id);
-          } on RpcError catch (e) {
-            failed.add(id);
-            lastError = e.message;
-            if (e.code == RpcError.timeout) hadTimeout = true;
-          }
+        // Delete in bounded parallel batches so large Trash selections finish
+        // well within the shutdown flush window without overwhelming the backend.
+        const batchSize = 8;
+        for (var i = 0; i < targetIds.length; i += batchSize) {
+          final chunk = targetIds.sublist(i, (i + batchSize).clamp(0, targetIds.length));
+          await Future.wait([
+            for (final id in chunk)
+              api.imapDeleteMessage(a.id, id).catchError((Object e) {
+                if (e is RpcError) {
+                  failed.add(id);
+                  lastError = e.message;
+                  if (e.code == RpcError.timeout) hadTimeout = true;
+                  return <String, dynamic>{};
+                }
+                throw e;
+              }),
+          ]);
         }
       } finally {
         pendingSet.removeAll(targetIds);
         if (pendingSet.isEmpty) _deletingIds.remove(a.id);
       }
-      final anySucceeded = failed.length < targetIds.length;
       if (failed.isNotEmpty) {
         if (view == _view) {
           _mergeBack(before, beforeCursor, failed);
@@ -2075,16 +2083,13 @@ final class MailController extends Notifier {
         } else {
           tell('action_partly_failed', [failed.length]);
         }
-        if (view == _view && (hadTimeout || (anySucceeded && nextPageToken.isNotEmpty))) {
+        if (view == _view && hadTimeout) {
           unawaited(load(quiet: true));
         }
         return false;
       }
       tell('done_delete_permanently', [targetIds.length]);
       unawaited(api.mailCheck(a.id).catchError((_) {}));
-      if (view == _view && nextPageToken.isNotEmpty) {
-        unawaited(load(quiet: true));
-      }
       return true;
     }
 

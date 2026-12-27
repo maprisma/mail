@@ -673,5 +673,17 @@ void main() {
       expect(fake.folders['imap:me@example.org']!['inbox']!.any((m) => m.id == '10:INBOX'), isTrue);
       expect(c.notice!.code, 'done_delete_permanently');
     });
+
+    test('deletePermanently preserves loaded pages when nextPageToken is non-empty', () async {
+      final (c, fake) = await started();
+      fake.folders['imap:me@example.org']!['trash'] = [
+        FakeMessage(id: '10:Trash', subject: 'Trashed A', fromName: 'Ada', fromEmail: 'ada@example.org', body: 'a'),
+        FakeMessage(id: '11:Trash', subject: 'Trashed B', fromName: 'Ada', fromEmail: 'ada@example.org', body: 'b'),
+      ];
+      await c.selectMailbox('trash');
+      c.nextPageToken = 'page-2';
+      expect(await c.deletePermanently(ids: ['10:Trash']), isTrue);
+      expect(c.messages.map((m) => m.id), ['11:Trash']);
+    });
   });
 }

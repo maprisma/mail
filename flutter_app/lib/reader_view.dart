@@ -392,7 +392,7 @@ class _Actions extends StatelessWidget {
     Widget icon(String key, IconData icon, String tip, VoidCallback? onTap) =>
         IconButton(key: ValueKey(key), tooltip: tip, onPressed: onTap, icon: Icon(icon, size: 20));
     final s = summary;
-    final isDraft = mail.mailbox == 'drafts' || (mail.mailbox != 'trash' && s?.isDraft == true);
+    final isDraft = mail.mailbox == 'drafts' || ((mail.mailbox != 'trash' || mail.query.isNotEmpty) && s?.isDraft == true);
     return LayoutBuilder(
       builder: (context, box) {
         // Narrow panes: the answers as icons too, so the row stays one row.

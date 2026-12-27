@@ -549,7 +549,7 @@ class MailHomeState extends State<MailHome> {
     final entries = <PopupMenuEntry<VoidCallback>>[
       if (single == null)
         PopupMenuItem<VoidCallback>(enabled: false, height: 32, child: Text(trf('{0} selected', [ids.length]), key: const ValueKey('menu-count')))
-      else if (mail.mailbox == 'drafts' || (mail.mailbox != 'trash' && singleSummary?.isDraft == true)) ...[
+      else if (mail.mailbox == 'drafts' || ((mail.mailbox != 'trash' || mail.query.isNotEmpty) && singleSummary?.isDraft == true)) ...[
         item('edit-draft', Icons.edit_outlined, tr('Edit draft'), null, () => unawaited(openThen(editDraft))),
         item('delete-draft', Icons.delete_outline, tr('Delete draft'), null, () {
           if (mail.view == view) unawaited(mail.deleteDraft(single));
