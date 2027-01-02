@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -12,7 +11,6 @@ import 'package:maprisma_ui/settings.dart' show TrayStrings, WindowsTrayClient;
 import 'package:maprisma_ui/update.dart';
 import 'package:maprisma_ui/window.dart';
 import 'package:maprisma_ui/window_style.dart' show withWindowAlpha;
-import 'package:path/path.dart' as p;
 
 import 'home.dart';
 import 'services.dart';
@@ -161,9 +159,13 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
           id: 'mail',
           repo: 'maprisma/mail',
           assetPrefix: 'Maprisma-Mail',
-          version: _installedAppVersion(),
+          version: readInstalledAppVersion(fallback: '0.0.0-dev'),
         ),
         language: currentLanguage,
+        // A restart must never discard a draft or interrupt an outgoing message.
+        canUpdate: Platform.isWindows
+            ? () => mounted && home.currentState != null && home.currentState!.session == null && !widget.services.mail.sending
+            : null,
       ),
       startUpdater: widget.startUpdater,
     )..start();
@@ -351,26 +353,4 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
       ),
     );
   }
-}
-
-/// Reads the installed app version from `data/flutter_assets/version.json` next to the
-/// running executable (stripping any `+build` suffix), falling back for `flutter_tester`.
-String _installedAppVersion() {
-  if (Platform.isLinux) return readInstalledAppVersion(fallback: '0.0.0-dev');
-  try {
-    final exeDir = p.dirname(Platform.resolvedExecutable);
-    final file = File(p.join(exeDir, 'data', 'flutter_assets', 'version.json'));
-    if (file.existsSync()) {
-      final decoded = jsonDecode(file.readAsStringSync());
-      if (decoded is Map) {
-        final raw = decoded['version'];
-        if (raw is String && raw.trim().isNotEmpty) {
-          return raw.trim().split('+').first;
-        }
-      }
-    }
-  } on Object {
-    // Fall back to compile-time fallback below.
-  }
-  return '0.11.4';
 }
