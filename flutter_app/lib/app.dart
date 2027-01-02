@@ -356,6 +356,7 @@ class MailAppState extends State<MailApp> with WidgetsBindingObserver {
 /// Reads the installed app version from `data/flutter_assets/version.json` next to the
 /// running executable (stripping any `+build` suffix), falling back for `flutter_tester`.
 String _installedAppVersion() {
+  if (Platform.isLinux) return readInstalledAppVersion(fallback: '0.0.0-dev');
   try {
     final exeDir = p.dirname(Platform.resolvedExecutable);
     final file = File(p.join(exeDir, 'data', 'flutter_assets', 'version.json'));

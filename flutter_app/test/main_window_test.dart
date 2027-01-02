@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -9,6 +10,14 @@ import 'package:maprisma_mail/theme.dart';
 import 'helpers.dart';
 
 void main() {
+  testWidgets('a missing Linux build manifest cannot offer a false update', (tester) async {
+    await openWindow(tester);
+    final updater = tester.widget<MailHome>(find.byType(MailHome)).updater!;
+    expect(updater.app.id, 'mail');
+    expect(updater.app.version, '0.0.0-dev');
+    expect(updater.current.hasUpdate, isFalse);
+  }, skip: !Platform.isLinux);
+
   testWidgets('follows the desktop look: palette and corners', (tester) async {
     await openWindow(tester);
     final context = tester.element(find.byKey(const ValueKey('sidebar')));
